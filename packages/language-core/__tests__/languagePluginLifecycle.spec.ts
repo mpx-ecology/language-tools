@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { queryObjects } from 'node:v8'
 import * as ts from 'typescript'
 import { createLanguage } from '@volar/language-core'
 import { expect, it, vi } from 'vitest'
@@ -11,6 +12,52 @@ import {
 } from '../src'
 
 const snapshot = ts.ScriptSnapshot.fromString('<template><view /></template>')
+
+it('releases old service script snapshots while a caller can still compare a retained version', () => {
+  class OldSnapshotMarker {}
+  const plugin = createMpxLanguagePlugin(
+    ts,
+    {},
+    getDefaultCompilerOptions(),
+    (name: string) => name,
+    undefined,
+    true,
+    { serviceScriptOnly: true },
+  )
+  const language = createLanguage([plugin], new Map(), () => {})
+  const edit = (count: number) => {
+    const source = ts.ScriptSnapshot.fromString(
+      `<script setup lang="ts">const count = ${count}</script>`,
+    )
+    const root = language.scripts.set('/counter.mpx', source, 'mpx')!.generated!
+      .root
+    return plugin.typescript!.getServiceScript(root)!.code.snapshot
+  }
+  // Let the edit loop return before counting so its stack holds no old versions.
+  const createHistory = () => {
+    const first = edit(0)
+    let current = first
+    for (let count = 1; count <= 16; count++) {
+      // Each marker lives exactly as long as its generated snapshot.
+      Object.assign(current, { marker: new OldSnapshotMarker() })
+      const next = edit(count)
+      next.getChangeRange(current)
+      current = next
+    }
+    return { first, current }
+  }
+  try {
+    const { first, current } = createHistory()
+    const change = current.getChangeRange(first)!
+    expect(change.span.length).toBe(1)
+    expect(change.newLength).toBe(2)
+    expect(first.getText(change.span.start, change.span.start + 1)).toBe('0')
+    expect(queryObjects(OldSnapshotMarker, { format: 'count' })).toBe(1)
+    expect(current.getChangeRange(first)).toBe(change)
+  } finally {
+    plugin.dispose()
+  }
+})
 
 it('transfers fallback global types to a live file after its owner is removed', () => {
   const plugin = createMpxLanguagePlugin(
