@@ -6,6 +6,11 @@ import { createMatchPath } from 'tsconfig-paths'
 
 export type ResolveFile = (fileName: string) => string | undefined
 
+const missingFile = Object.assign(new Error('File not found'), {
+  code: 'ENOENT',
+  stack: '',
+})
+
 /** Map aliases first; use the same file/package rules as relative requests. */
 export function createTsConfigPathResolver(
   compilerConfig: ts.CompilerOptions,
@@ -60,9 +65,6 @@ export function createPackagePathResolver(
     { version: string; value: Record<string, unknown> }
   >()
   const links = new Map<string, { version: string; target?: string }>()
-  const missingFile = Object.assign(new Error('File not found'), {
-    code: 'ENOENT',
-  })
   const syncOverrides = {
     statSync(fileName: string) {
       trackDependency(fileName)

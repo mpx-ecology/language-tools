@@ -3,7 +3,7 @@ import type { VirtualCode } from '@volar/language-core'
 import type { MpxCompilerOptions, MpxLanguagePluginReturn, Sfc } from '../types'
 import { computed, signal } from 'alien-signals'
 import { allCodeFeatures } from '../plugins'
-import { computedSfc } from './computedSfc'
+import { computedSfc, detachSfc } from './computedSfc'
 import { computedMpxSfc } from './computedMpxSfc'
 import { computedEmbeddedCodes } from './computedEmbeddedCodes'
 
@@ -11,6 +11,7 @@ export class MpxVirtualCode implements VirtualCode {
   id = 'main'
 
   private _externalDependencyVersion = signal('')
+  private _disposed = false
 
   private _snapshot = signal<ts.IScriptSnapshot>(undefined!)
   private _application = signal<Sfc['application']>(undefined)
@@ -29,11 +30,13 @@ export class MpxVirtualCode implements VirtualCode {
     this._mpxSfc,
     this._application,
     this._externalDependencyVersion,
+    () => this._disposed,
   )
   private _embeddedCodes = computedEmbeddedCodes(
     this.plugins,
     this.fileName,
     this._sfc,
+    this._snapshot,
   )
   private _mappings = computed(() => {
     const snapshot = this._snapshot()
@@ -93,5 +96,12 @@ export class MpxVirtualCode implements VirtualCode {
     // Change embedded identities only while Volar re-registers their mappings.
     this._externalDependencyVersion(this.getExternalDependencyVersion())
     this._snapshot(newSnapshot)
+  }
+
+  dispose() {
+    if (this._disposed) return
+    this._disposed = true
+    this._application(undefined)
+    detachSfc(this._sfc)
   }
 }

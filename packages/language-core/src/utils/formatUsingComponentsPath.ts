@@ -427,6 +427,7 @@ export function createUsingComponentsPathResolver(
 
   function dispose() {
     for (const uri of cache.keys()) forget(uri)
+    resolutions.clear()
     versions.clear()
     directories.clear()
     stats.clear()

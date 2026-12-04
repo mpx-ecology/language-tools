@@ -17,6 +17,7 @@ import { getCompletionAtPostion } from './requests/getCompletion'
 import { createProjectGraphScope } from './utils/projectGraph'
 
 const windowsPathReg = /\\/g
+const identity = (fileName: string) => fileName
 const project2Service = new WeakMap<
   ts.server.Project,
   [mpx.Language, ts.LanguageServiceHost, ts.LanguageService]
@@ -28,7 +29,7 @@ export = createLanguageServicePlugin((ts, info) => {
     ts,
     info.languageServiceHost.getCompilationSettings(),
     mpxOptions,
-    id => id,
+    identity,
     undefined,
     true,
     { serviceScriptOnly: true },
@@ -38,12 +39,23 @@ export = createLanguageServicePlugin((ts, info) => {
   const withProjectGraphScope = mpxOptions.plugins.length
     ? <T>(run: () => T) => run()
     : createProjectGraphScope(info.languageServiceHost)
-  addMpxCommands()
+  addMpxCommands(
+    ts,
+    info.session,
+    info.project.projectService.logger,
+    info.project.projectKind,
+  )
 
   return {
     languagePlugins: [languagePlugin],
     setup: language => {
+      let timer: ReturnType<typeof setInterval> | undefined
       const syncedAppVersions = new Map<string, string | undefined>()
+      const markAssociationDirtyIfPresent = (fileName: string) => {
+        if (!languagePlugin.hasVirtualCode(fileName)) return
+        const source = language.scripts.get(fileName)
+        if (source) source.isAssociationDirty = true
+      }
       const getAppVersion = (fileName: string) => {
         const scriptInfo = info.project.getScriptInfo(fileName)
         return scriptInfo && !scriptInfo.isOrphan()
@@ -105,8 +117,22 @@ export = createLanguageServicePlugin((ts, info) => {
         try {
           close()
         } finally {
+          if (timer) {
+            clearInterval(timer)
+            timer = undefined
+          }
+          if (info.project['program']?.__mpx__) {
+            delete info.project['program'].__mpx__
+          }
           syncedAppVersions.clear()
-          languagePlugin.dispose()
+          try {
+            for (const fileName of languagePlugin.getVirtualCodeFileNames()) {
+              language.scripts.delete(fileName)
+            }
+          } finally {
+            languagePlugin.dispose()
+            project2Service.delete(info.project)
+          }
         }
       }
       const getLanguageService = info.project.getLanguageService.bind(
@@ -128,10 +154,7 @@ export = createLanguageServicePlugin((ts, info) => {
       mpx.decorateMpxLanguageServiceHost(
         info.languageServiceHost,
         languagePlugin,
-        fileName => {
-          const source = language.scripts.get(fileName)
-          if (source) source.isAssociationDirty = true
-        },
+        markAssociationDirtyIfPresent,
       )
       project2Service.set(info.project, [
         language,
@@ -144,12 +167,13 @@ export = createLanguageServicePlugin((ts, info) => {
         language,
         info.languageService,
         mpxOptions,
-        fileName => fileName,
+        identity,
       )
 
-      const timer = setInterval(() => {
+      timer = setInterval(() => {
         if (info.project['program']) {
           clearInterval(timer)
+          timer = undefined
           info.project['program'].__mpx__ = { language }
         }
       }, 50)
@@ -175,163 +199,188 @@ export = createLanguageServicePlugin((ts, info) => {
       ).mpxOptions
     }
   }
+})
 
-  function addMpxCommands() {
-    const projectService = info.project.projectService
-    projectService.logger.info(
-      'Mpx: called handler processing ' + info.project.projectKind,
-    )
+// Registered once per tsserver Session without capturing any per-project state.
+function addMpxCommands(
+  ts: typeof import('typescript'),
+  session: ts.server.Session | undefined,
+  logger: ts.server.Logger,
+  projectKind: ts.server.ProjectKind,
+) {
+  logger.info('Mpx: called handler processing ' + projectKind)
 
-    const session = info.session
-    if (session == undefined) {
-      projectService.logger.info('Mpx: there is no session in info.')
-      return
-    }
-    if (session.addProtocolHandler == undefined) {
-      // addProtocolHandler was introduced in TS 4.4 or 4.5 in 2021, see https://github.com/microsoft/TypeScript/issues/43893
-      projectService.logger.info('Mpx: there is no addProtocolHandler method.')
-      return
-    }
+  if (session == undefined) {
+    logger.info('Mpx: there is no session in info.')
+    return
+  }
+  if (session.addProtocolHandler == undefined) {
+    // addProtocolHandler was introduced in TS 4.4 or 4.5 in 2021, see https://github.com/microsoft/TypeScript/issues/43893
+    logger.info('Mpx: there is no addProtocolHandler method.')
+    return
+  }
 
-    if ((session as any).handlers.has('_mpx:projectInfo')) {
-      return
-    }
+  if ((session as any).handlers.has('_mpx:projectInfo')) {
+    return
+  }
 
-    session.addProtocolHandler('_mpx:fileReferences', ({ arguments: args }) => {
-      return (session as any).handlers.get('fileReferences')?.({
-        arguments: args,
-      })
+  registerMpxProtocolHandlers(ts, session)
+
+  logger.info('Mpx specific commands are successfully added.')
+}
+
+function registerMpxProtocolHandlers(
+  ts: typeof import('typescript'),
+  session: ts.server.Session,
+) {
+  session.addProtocolHandler('_mpx:fileReferences', ({ arguments: args }) => {
+    return (session as any).handlers.get('fileReferences')?.({
+      arguments: args,
     })
+  })
 
-    session.addProtocolHandler('_mpx:projectInfo', ({ arguments: args }) => {
-      return (session as any).handlers.get('projectInfo')?.({ arguments: args })
-    })
+  session.addProtocolHandler('_mpx:projectInfo', ({ arguments: args }) => {
+    return (session as any).handlers.get('projectInfo')?.({ arguments: args })
+  })
 
-    session.addProtocolHandler(
-      '_mpx:collectExtractProps',
-      ({ arguments: args }) => {
-        return {
-          response: collectExtractProps.apply(getRequestContext(args[0]), args),
-        }
-      },
-    )
-    session.addProtocolHandler(
-      '_mpx:documentHighlights-full',
-      ({ arguments: args }) => {
-        return (session as any).handlers.get('documentHighlights-full')?.({
-          arguments: args,
-        })
-      },
-    )
-    session.addProtocolHandler('_mpx:quickinfo', ({ arguments: args }) => {
-      return (session as any).handlers.get('quickinfo')?.({ arguments: args })
-    })
-    session.addProtocolHandler(
-      '_mpx:getImportPathForFile',
-      ({ arguments: args }) => {
-        return {
-          response: getImportPathForFile.apply(
-            getRequestContext(args[0]),
-            args,
-          ),
-        }
-      },
-    )
-    session.addProtocolHandler('_mpx:getCompletion', ({ arguments: args }) => {
+  session.addProtocolHandler(
+    '_mpx:collectExtractProps',
+    ({ arguments: args }) => {
       return {
-        response: getCompletionAtPostion.apply(
-          getRequestContext(args[0]),
+        response: collectExtractProps.apply(
+          getRequestContext(ts, session, args[0]),
           args,
         ),
       }
-    })
-    session.addProtocolHandler(
-      '_mpx:getPropertiesAtLocation',
-      ({ arguments: args }) => {
-        return {
-          response: getPropertiesAtLocation.apply(
-            getRequestContext(args[0]),
-            args,
-          ),
-        }
-      },
-    )
-    session.addProtocolHandler(
-      '_mpx:getComponentNames',
-      ({ arguments: args }) => {
-        return {
-          response:
-            getComponentNames.apply(getRequestContext(args[0]), args) ?? [],
-        }
-      },
-    )
-    session.addProtocolHandler(
-      '_mpx:getComponentProps',
-      ({ arguments: args }) => {
-        return {
-          response: getComponentProps.apply(getRequestContext(args[0]), args),
-        }
-      },
-    )
-    session.addProtocolHandler(
-      '_mpx:getComponentEvents',
-      ({ arguments: args }) => {
-        return {
-          response: getComponentEvents.apply(getRequestContext(args[0]), args),
-        }
-      },
-    )
-    session.addProtocolHandler(
-      '_mpx:getComponentDirectives',
-      ({ arguments: args }) => {
-        return {
-          response: getComponentDirectives.apply(
-            getRequestContext(args[0]),
-            args,
-          ),
-        }
-      },
-    )
-    session.addProtocolHandler(
-      '_mpx:getElementAttrs',
-      ({ arguments: args }) => {
-        return {
-          response: getElementAttrs.apply(getRequestContext(args[0]), args),
-        }
-      },
-    )
-    session.addProtocolHandler(
-      '_mpx:getElementNames',
-      ({ arguments: args }) => {
-        return {
-          response: getElementNames.apply(getRequestContext(args[0]), args),
-        }
-      },
-    )
-
-    projectService.logger.info('Mpx specific commands are successfully added.')
-  }
-
-  function getRequestContext(fileName: string): RequestContext {
-    const fileAndProject = (info.session as any).getFileAndProject({
-      file: fileName,
-      projectFileName: undefined,
-    }) as {
-      file: ts.server.NormalizedPath
-      project: ts.server.Project
-    }
-    fileAndProject.project.getLanguageService()
-    const service = project2Service.get(fileAndProject.project)
-    if (!service) {
-      throw 'No RequestContext'
-    }
+    },
+  )
+  session.addProtocolHandler(
+    '_mpx:documentHighlights-full',
+    ({ arguments: args }) => {
+      return (session as any).handlers.get('documentHighlights-full')?.({
+        arguments: args,
+      })
+    },
+  )
+  session.addProtocolHandler('_mpx:quickinfo', ({ arguments: args }) => {
+    return (session as any).handlers.get('quickinfo')?.({ arguments: args })
+  })
+  session.addProtocolHandler(
+    '_mpx:getImportPathForFile',
+    ({ arguments: args }) => {
+      return {
+        response: getImportPathForFile.apply(
+          getRequestContext(ts, session, args[0]),
+          args,
+        ),
+      }
+    },
+  )
+  session.addProtocolHandler('_mpx:getCompletion', ({ arguments: args }) => {
     return {
-      typescript: ts,
-      languageService: service[2],
-      languageServiceHost: service[1],
-      language: service[0],
-      isTsPlugin: true,
-      getFileId: (fileName: string) => fileName,
+      response: getCompletionAtPostion.apply(
+        getRequestContext(ts, session, args[0]),
+        args,
+      ),
     }
+  })
+  session.addProtocolHandler(
+    '_mpx:getPropertiesAtLocation',
+    ({ arguments: args }) => {
+      return {
+        response: getPropertiesAtLocation.apply(
+          getRequestContext(ts, session, args[0]),
+          args,
+        ),
+      }
+    },
+  )
+  session.addProtocolHandler(
+    '_mpx:getComponentNames',
+    ({ arguments: args }) => {
+      return {
+        response:
+          getComponentNames.apply(
+            getRequestContext(ts, session, args[0]),
+            args,
+          ) ?? [],
+      }
+    },
+  )
+  session.addProtocolHandler(
+    '_mpx:getComponentProps',
+    ({ arguments: args }) => {
+      return {
+        response: getComponentProps.apply(
+          getRequestContext(ts, session, args[0]),
+          args,
+        ),
+      }
+    },
+  )
+  session.addProtocolHandler(
+    '_mpx:getComponentEvents',
+    ({ arguments: args }) => {
+      return {
+        response: getComponentEvents.apply(
+          getRequestContext(ts, session, args[0]),
+          args,
+        ),
+      }
+    },
+  )
+  session.addProtocolHandler(
+    '_mpx:getComponentDirectives',
+    ({ arguments: args }) => {
+      return {
+        response: getComponentDirectives.apply(
+          getRequestContext(ts, session, args[0]),
+          args,
+        ),
+      }
+    },
+  )
+  session.addProtocolHandler('_mpx:getElementAttrs', ({ arguments: args }) => {
+    return {
+      response: getElementAttrs.apply(
+        getRequestContext(ts, session, args[0]),
+        args,
+      ),
+    }
+  })
+  session.addProtocolHandler('_mpx:getElementNames', ({ arguments: args }) => {
+    return {
+      response: getElementNames.apply(
+        getRequestContext(ts, session, args[0]),
+        args,
+      ),
+    }
+  })
+}
+
+function getRequestContext(
+  ts: typeof import('typescript'),
+  session: ts.server.Session,
+  fileName: string,
+): RequestContext {
+  const fileAndProject = (session as any).getFileAndProject({
+    file: fileName,
+    projectFileName: undefined,
+  }) as {
+    file: ts.server.NormalizedPath
+    project: ts.server.Project
   }
-})
+  fileAndProject.project.getLanguageService()
+  const service = project2Service.get(fileAndProject.project)
+  if (!service) {
+    throw 'No RequestContext'
+  }
+  return {
+    typescript: ts,
+    languageService: service[2],
+    languageServiceHost: service[1],
+    language: service[0],
+    isTsPlugin: true,
+    getFileId: (fileName: string) => fileName,
+  }
+}

@@ -15,29 +15,39 @@ import { CompilerOptionsResolver } from '../utils/ts'
 export const tsCodegen = new WeakMap<Sfc, ReturnType<typeof createTsx>>()
 
 const validLangs = new Set(['js', 'ts'])
+const returnFalse = () => false
 
 const plugin: MpxLanguagePlugin = ctx => {
-  const fallbackFiles = new Set<string>()
-  const globalTypesOwner = signal<string | undefined>(undefined)
+  const fallbackFiles = new Map<string, ReturnType<typeof signal<boolean>>>()
+  let globalTypesOwner: string | undefined
   let globalTypesVersion = 0
 
   return {
     name: 'mpx-tsx',
 
     getExternalDependencyVersion(fileName) {
-      return globalTypesOwner() === fileName ? globalTypesVersion : 0
+      return !ctx.mpxCompilerOptions.__setupedGlobalTypes &&
+        globalTypesOwner === fileName
+        ? globalTypesVersion
+        : 0
     },
     disposeFile(fileName) {
-      if (!fallbackFiles.delete(fileName) || globalTypesOwner() !== fileName)
+      if (!fallbackFiles.delete(fileName) || globalTypesOwner !== fileName)
         return
-      const next = fallbackFiles.values().next().value
+      const nextEntry = fallbackFiles.entries().next().value
       globalTypesVersion++
-      globalTypesOwner(next)
-      if (next) ctx.onExternalDependencyChange?.(next)
+      if (nextEntry) {
+        const [next, setNextOwner] = nextEntry
+        globalTypesOwner = next
+        setNextOwner(true)
+        ctx.onExternalDependencyChange?.(next)
+      } else {
+        globalTypesOwner = undefined
+      }
     },
     dispose() {
       fallbackFiles.clear()
-      globalTypesOwner(undefined)
+      globalTypesOwner = undefined
     },
 
     requiredCompilerOptions: [
@@ -60,7 +70,9 @@ const plugin: MpxLanguagePlugin = ctx => {
         const codegen = useCodegen(fileName, sfc)
         const tsx = codegen.getGeneratedScript()
         if (tsx) {
-          embeddedFile.content = [...tsx.codes]
+          embeddedFile.content = ctx.serviceScriptOnly
+            ? tsx.codes
+            : [...tsx.codes]
         }
       }
     },
@@ -68,14 +80,17 @@ const plugin: MpxLanguagePlugin = ctx => {
 
   function useCodegen(fileName: string, sfc: Sfc) {
     if (!tsCodegen.has(sfc)) {
-      if (!ctx.mpxCompilerOptions.__setupedGlobalTypes) {
-        fallbackFiles.add(fileName)
-        if (!globalTypesOwner()) globalTypesOwner(fileName)
+      let appendGlobalTypes: () => boolean
+      if (ctx.mpxCompilerOptions.__setupedGlobalTypes) {
+        appendGlobalTypes = returnFalse
+      } else {
+        const isOwner = !globalTypesOwner || globalTypesOwner === fileName
+        if (isOwner) globalTypesOwner = fileName
+        const ownerSignal = signal(isOwner)
+        fallbackFiles.set(fileName, ownerSignal)
+        appendGlobalTypes = ownerSignal
       }
-      tsCodegen.set(
-        sfc,
-        createTsx(fileName, sfc, ctx, () => globalTypesOwner() === fileName),
-      )
+      tsCodegen.set(sfc, createTsx(fileName, sfc, ctx, appendGlobalTypes))
     }
     return tsCodegen.get(sfc)!
   }
@@ -211,7 +226,7 @@ function createTsx(
     return capitalize(camelize(baseName.slice(0, baseName.lastIndexOf('.'))))
   })
 
-  const getGeneratedTemplate = computed(() => {
+  const buildGeneratedTemplate = () => {
     if (getResolvedOptions().skipTemplateCheck || !sfc.template) {
       return
     }
@@ -250,9 +265,14 @@ function createTsx(
       ...current.value,
       codes,
     }
-  })
+  }
 
-  const getGeneratedScript = computed(() => {
+  // Service-only hosts already cache the compiled service snapshot in Volar.
+  const getGeneratedTemplate = ctx.serviceScriptOnly
+    ? buildGeneratedTemplate
+    : computed(buildGeneratedTemplate)
+
+  const buildGeneratedScript = () => {
     const codes: Code[] = []
     const codegen = generateScript({
       ts,
@@ -281,7 +301,11 @@ function createTsx(
       ...current.value,
       codes,
     }
-  })
+  }
+
+  const getGeneratedScript = ctx.serviceScriptOnly
+    ? buildGeneratedScript
+    : computed(buildGeneratedScript)
 
   return {
     getScriptRanges,
