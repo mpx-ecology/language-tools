@@ -3,6 +3,12 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## [1.26.1](https://github.com/mpx-ecology/language-tools/compare/v1.26.0...v1.26.1) (2026-12-04)
+
+### Bug Fixes
+
+* **language-core:** release obsolete virtual script snapshots ([ea74856](https://github.com/mpx-ecology/language-tools/commit/ea748569113397a579941fc6d56c1dc44e0b4e2b))
+
 # [1.26.0](https://github.com/mpx-ecology/language-tools/compare/v1.24.3...v1.26.0) (2026-11-26)
 
 ### Bug Fixes
