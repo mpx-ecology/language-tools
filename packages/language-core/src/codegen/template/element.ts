@@ -29,6 +29,15 @@ import {
   getTemplateTagIdentities,
 } from './tagIdentity'
 
+const vnodeVarCodeInfo: MpxCodeInformation = {
+  verification: {
+    shouldReport(_source, code) {
+      // https://typescript.tv/errors/#ts6133
+      return String(code) !== '6133'
+    },
+  },
+}
+
 export function* generateComponent(
   options: TemplateCodegenOptions,
   ctx: TemplateCodegenContext,
@@ -201,14 +210,7 @@ export function* generateComponent(
   yield* wrapWith(
     node.loc.start.offset,
     node.loc.end.offset,
-    ctx.resolveCodeFeatures({
-      verification: {
-        shouldReport(_source, code) {
-          // https://typescript.tv/errors/#ts6133
-          return String(code) !== '6133'
-        },
-      },
-    }),
+    ctx.resolveCodeFeatures(vnodeVarCodeInfo),
     componentVNodeVar,
   )
   yield ` = ${componentFunctionalVar}`

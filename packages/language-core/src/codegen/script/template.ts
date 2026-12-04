@@ -22,6 +22,12 @@ export function* generateTemplate(
   const templateCodegenCtx = createTemplateCodegenContext({
     scriptSetupBindingNames: new Set(),
   })
+  if (options.outline) {
+    if (options.sfc.scriptSetup) {
+      yield* generateTemplateCtx(options, setupProps)
+    }
+    return templateCodegenCtx
+  }
   yield* generateTemplateCtx(options, setupProps)
   yield* generateTemplateElements()
   yield* generateTemplateComponents(options)

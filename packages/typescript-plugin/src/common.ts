@@ -7,6 +7,7 @@ import {
   MpxVirtualCode,
   createComponentReferenceIndex,
   forEachElementNode,
+  getAllExtensions,
   getInstanceFieldDiagnostics,
   getTemplateTagIdentities,
 } from '@mpxjs/language-core'
@@ -23,11 +24,16 @@ export function proxyLanguageServiceForMpx<T>(
   languageService: ts.LanguageService,
   mpxOptions: MpxCompilerOptions,
   asScriptId: (fileName: string) => T,
+  options?: {
+    getRawSnapshot?: (fileName: string) => ts.IScriptSnapshot | undefined
+    afterComponentReferenceVisit?: (fileName: string) => void
+  },
 ) {
   const componentReferences = createComponentReferenceIndex(
     ts,
     language,
     asScriptId,
+    options?.afterComponentReferenceVisit,
   )
   const proxyCache = new Map<
     string | symbol,
@@ -40,7 +46,14 @@ export function proxyLanguageServiceForMpx<T>(
     switch (p) {
       case 'toLineColumnOffset':
         return target[p]
-          ? getSourceLineColumnOffset(ts, language, asScriptId, target[p])
+          ? getSourceLineColumnOffset(
+              ts,
+              language,
+              mpxOptions,
+              asScriptId,
+              target[p],
+              options?.getRawSnapshot,
+            )
           : undefined
       case 'getFileReferences':
         return (fileName: string) => {
@@ -175,18 +188,26 @@ export function proxyLanguageServiceForMpx<T>(
 function getSourceLineColumnOffset<T>(
   ts: typeof import('typescript'),
   language: Language<T>,
+  mpxOptions: MpxCompilerOptions,
   asScriptId: (fileName: string) => T,
   toLineColumnOffset: NonNullable<ts.LanguageService['toLineColumnOffset']>,
+  getRawSnapshot?: (fileName: string) => ts.IScriptSnapshot | undefined,
 ): NonNullable<ts.LanguageService['toLineColumnOffset']> {
   const sourceFiles = new WeakMap<ts.IScriptSnapshot, ts.SourceFileLike>()
+  const mpxExtensions = getAllExtensions(mpxOptions)
   return (fileName, position) => {
-    const source = language.scripts.get(
-      asScriptId(fileName.replace(windowsPathReg, '/')),
-    )
-    if (!(source?.generated?.root instanceof MpxVirtualCode)) {
-      return toLineColumnOffset(fileName, position)
+    const normalized = fileName.replace(windowsPathReg, '/')
+    let snapshot: ts.IScriptSnapshot | undefined
+    if (getRawSnapshot && mpxExtensions.some(ext => normalized.endsWith(ext))) {
+      snapshot = getRawSnapshot(normalized)
     }
-    const snapshot = source.snapshot
+    if (!snapshot) {
+      const source = language.scripts.get(asScriptId(normalized))
+      if (!(source?.generated?.root instanceof MpxVirtualCode)) {
+        return toLineColumnOffset(fileName, position)
+      }
+      snapshot = source.snapshot
+    }
     let sourceFile = sourceFiles.get(snapshot)
     if (!sourceFile) {
       // Definition spans have already been mapped to source offsets. tsserver

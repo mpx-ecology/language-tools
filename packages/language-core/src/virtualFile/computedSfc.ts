@@ -21,6 +21,8 @@ export function computedSfc(
   getParseResult: () => SFCParseResult | undefined,
   getApplication: () => Sfc['application'] = () => undefined,
   getExternalDependencyVersion: () => string = () => '',
+  getOutline: () => boolean = () => false,
+  isDisposed: () => boolean = () => false,
 ): Sfc {
   const getUntrackedSnapshot = () => {
     pauseTracking()
@@ -235,23 +237,39 @@ export function computedSfc(
     },
   )
 
-  const getUsingComponents = computed(() =>
-    mergeRegistrations(
+  let usingComponentsEvaluated = false
+  let resolvedUsingComponentsEvaluated = false
+
+  const getUsingComponents = computed(() => {
+    if (isDisposed()) {
+      return new Map()
+    }
+    usingComponentsEvaluated = true
+    return mergeRegistrations(
       getApplication()?.json.usingComponents,
       getJson()?.usingComponents,
-    ),
-  )
-  const getResolvedUsingComponents = computed(() => ({
-    result: mergeRegistrations(
-      getApplication()?.json.resolvedUsingComponents?.result,
-      getJson()?.resolvedUsingComponents?.result,
-      getJson()?.usingComponents,
-    ),
-    // Errors belong to the source JSON block, never to an inheriting page.
-    errors: getJson()?.resolvedUsingComponents?.errors ?? [],
-  }))
+    )
+  })
+  const getResolvedUsingComponents = computed(() => {
+    if (isDisposed()) {
+      return { result: new Map(), errors: [] }
+    }
+    resolvedUsingComponentsEvaluated = true
+    return {
+      result: mergeRegistrations(
+        getApplication()?.json.resolvedUsingComponents?.result,
+        getJson()?.resolvedUsingComponents?.result,
+        getJson()?.usingComponents,
+      ),
+      // Errors belong to the source JSON block, never to an inheriting page.
+      errors: getJson()?.resolvedUsingComponents?.errors ?? [],
+    }
+  })
 
-  return {
+  const sfc: Sfc = {
+    get outline() {
+      return getOutline()
+    },
     get application() {
       return getApplication()
     },
@@ -286,6 +304,15 @@ export function computedSfc(
       return customBlocks
     },
   }
+  sfcDetachers.set(sfc, () => {
+    if (usingComponentsEvaluated) {
+      getUsingComponents()
+    }
+    if (resolvedUsingComponentsEvaluated) {
+      getResolvedUsingComponents()
+    }
+  })
+  return sfc
 
   function computedTemplateAst(base: SfcBlock) {
     let cache:
@@ -338,15 +365,10 @@ export function computedSfc(
 
       const errors: CompilerDOM.CompilerError[] = []
       const warnings: CompilerDOM.CompilerError[] = []
-      let options: CompilerDOM.CompilerOptions = {
-        onError: (err: CompilerDOM.CompilerError) => {
-          filterErrors(err, errors)
-        },
-        onWarn: (err: CompilerDOM.CompilerError) => {
-          filterErrors(err, warnings)
-        },
-        expressionPlugins: ['typescript'],
-      }
+      let options: CompilerDOM.CompilerOptions = createTemplateCompilerOptions(
+        errors,
+        warnings,
+      )
 
       for (const plugin of plugins) {
         if (plugin.resolveTemplateCompilerOptions) {
@@ -490,6 +512,27 @@ function mergeObject<T, K>(a: T, b: K): T & K {
  * - > 24 的错误码是 Vue 强相关的错误，需要过滤。
  * Mpx 模板编译转换的错误码从 1000 开始递增，避免与 Vue 的错误码冲突。
  */
+function createTemplateCompilerOptions(
+  errors: CompilerDOM.CompilerError[],
+  warnings: CompilerDOM.CompilerError[],
+): CompilerDOM.CompilerOptions {
+  return {
+    onError(err: CompilerDOM.CompilerError) {
+      filterErrors(err, errors)
+    },
+    onWarn(err: CompilerDOM.CompilerError) {
+      filterErrors(err, warnings)
+    },
+    expressionPlugins: ['typescript'],
+  }
+}
+
+const sfcDetachers = new WeakMap<Sfc, () => void>()
+
+export function detachSfc(sfc: Sfc) {
+  sfcDetachers.get(sfc)?.()
+}
+
 function filterErrors(
   error: CompilerDOM.CompilerError,
   errors: CompilerDOM.CompilerError[],
