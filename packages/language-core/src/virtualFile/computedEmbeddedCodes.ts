@@ -159,7 +159,7 @@ function computedPluginEmbeddedCodes(
                 }
               }
               const newText = toString(code.content)
-              const changeRanges = new Map<
+              const changeRanges = new WeakMap<
                 ts.IScriptSnapshot,
                 ts.TextChangeRange | undefined
               >()
