@@ -102,21 +102,42 @@ function* generateSetupFunction(
   if (scriptSetupRanges.defineOptions) {
     const { callExp, arg } = scriptSetupRanges.defineOptions
     if (arg) {
-      setupCodeModifies.push([
-        [
-          `const __VLS_rawOptions = __VLS_CaptureOptions(`,
-          generateSfcBlockSection(scriptSetup, arg.start, arg.end, {
-            ...codeFeatures.all,
-            verification: false, // 避免重复报错
-            semantic: false, // 原始 defineOptions 调用保留语义映射
-            completion: false, // 补全和诊断仅使用原始调用
-          }),
-          `)${endOfLine}`,
-          `const __VLS_defineOptions = DefineComponent(__VLS_rawOptions)${endOfLine}`,
-        ],
-        callExp.start,
-        callExp.start,
-      ])
+      if (options.outline) {
+        setupCodeModifies.push(
+          [
+            [
+              `const __VLS_rawOptions = __VLS_CaptureOptions(`,
+              generateSfcBlockSection(
+                scriptSetup,
+                arg.start,
+                arg.end,
+                codeFeatures.all,
+              ),
+              `)${endOfLine}`,
+              `const __VLS_defineOptions = DefineComponent(__VLS_rawOptions)${endOfLine}`,
+            ],
+            callExp.start,
+            callExp.start,
+          ],
+          [[`__VLS_rawOptions`], arg.start, arg.end],
+        )
+      } else {
+        setupCodeModifies.push([
+          [
+            `const __VLS_rawOptions = __VLS_CaptureOptions(`,
+            generateSfcBlockSection(scriptSetup, arg.start, arg.end, {
+              ...codeFeatures.all,
+              verification: false, // 避免重复报错
+              semantic: false, // 原始 defineOptions 调用保留语义映射
+              completion: false, // 补全和诊断仅使用原始调用
+            }),
+            `)${endOfLine}`,
+            `const __VLS_defineOptions = DefineComponent(__VLS_rawOptions)${endOfLine}`,
+          ],
+          callExp.start,
+          callExp.start,
+        ])
+      }
     } else {
       setupCodeModifies.push([
         [`const __VLS_defineOptions = {}${endOfLine}`],
@@ -396,31 +417,33 @@ function* generateSetupMacros(
       ]
       yield endOfLine
     }
-    // Complete in a lexical scope with the Mpx signatures and configured aliases.
-    // Its local declarations cannot shadow bindings in the actual setup code.
-    yield `{${newLine}`
-    for (const call of uniqueCalls) {
-      yield `const ${call.name} = __VLS_setupMacros.${call.name}${endOfLine}`
-    }
-    // Keep the surrounding call context: signature help and completion share a
-    // capability, including at the start of a nested macro argument.
-    for (const statement of scriptSetup.ast.statements) {
-      const start = statement.getStart(scriptSetup.ast)
-      if (
-        calls.some(
-          call => start <= call.exp.start && call.exp.end <= statement.end,
-        )
-      ) {
-        yield generateSfcBlockSection(
-          scriptSetup,
-          start,
-          statement.end,
-          codeFeatures.completion,
-        )
-        yield endOfLine
+    if (!options.outline) {
+      // Complete in a lexical scope with the Mpx signatures and configured aliases.
+      // Its local declarations cannot shadow bindings in the actual setup code.
+      yield `{${newLine}`
+      for (const call of uniqueCalls) {
+        yield `const ${call.name} = __VLS_setupMacros.${call.name}${endOfLine}`
       }
+      // Keep the surrounding call context: signature help and completion share a
+      // capability, including at the start of a nested macro argument.
+      for (const statement of scriptSetup.ast.statements) {
+        const start = statement.getStart(scriptSetup.ast)
+        if (
+          calls.some(
+            call => start <= call.exp.start && call.exp.end <= statement.end,
+          )
+        ) {
+          yield generateSfcBlockSection(
+            scriptSetup,
+            start,
+            statement.end,
+            codeFeatures.completion,
+          )
+          yield endOfLine
+        }
+      }
+      yield `}${newLine}`
     }
-    yield `}${newLine}`
   }
 
   for (const code of codes) {

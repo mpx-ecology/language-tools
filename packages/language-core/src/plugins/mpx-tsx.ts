@@ -25,7 +25,22 @@ const plugin: MpxLanguagePlugin = ctx => {
     name: 'mpx-tsx',
 
     getExternalDependencyVersion(fileName) {
-      return globalTypesOwner() === fileName ? globalTypesVersion : 0
+      return !ctx.mpxCompilerOptions.__setupedGlobalTypes &&
+        globalTypesOwner() === fileName
+        ? globalTypesVersion
+        : 0
+    },
+    isGlobalTypesOwner(fileName) {
+      return (
+        !ctx.mpxCompilerOptions.__setupedGlobalTypes &&
+        globalTypesOwner() === fileName
+      )
+    },
+    getGlobalTypesVersion(fileName) {
+      return !ctx.mpxCompilerOptions.__setupedGlobalTypes &&
+        globalTypesOwner() === fileName
+        ? globalTypesVersion
+        : 0
     },
     disposeFile(fileName) {
       if (!fallbackFiles.delete(fileName) || globalTypesOwner() !== fileName)
@@ -60,7 +75,7 @@ const plugin: MpxLanguagePlugin = ctx => {
         const codegen = useCodegen(fileName, sfc)
         const tsx = codegen.getGeneratedScript()
         if (tsx) {
-          embeddedFile.content = [...tsx.codes]
+          embeddedFile.content = tsx.codes
         }
       }
     },
@@ -74,7 +89,14 @@ const plugin: MpxLanguagePlugin = ctx => {
       }
       tsCodegen.set(
         sfc,
-        createTsx(fileName, sfc, ctx, () => globalTypesOwner() === fileName),
+        createTsx(
+          fileName,
+          sfc,
+          ctx,
+          ctx.mpxCompilerOptions.__setupedGlobalTypes
+            ? () => false
+            : () => globalTypesOwner() === fileName,
+        ),
       )
     }
     return tsCodegen.get(sfc)!
@@ -211,8 +233,12 @@ function createTsx(
     return capitalize(camelize(baseName.slice(0, baseName.lastIndexOf('.'))))
   })
 
-  const getGeneratedTemplate = computed(() => {
-    if (getResolvedOptions().skipTemplateCheck || !sfc.template) {
+  const buildGeneratedTemplate = () => {
+    if (
+      sfc.outline ||
+      getResolvedOptions().skipTemplateCheck ||
+      !sfc.template
+    ) {
       return
     }
 
@@ -250,10 +276,16 @@ function createTsx(
       ...current.value,
       codes,
     }
-  })
+  }
 
-  const getGeneratedScript = computed(() => {
+  // Service-only hosts already cache the compiled service snapshot in Volar.
+  const getGeneratedTemplate = ctx.serviceScriptOnly
+    ? buildGeneratedTemplate
+    : computed(buildGeneratedTemplate)
+
+  const getGeneratedScript = () => {
     const codes: Code[] = []
+    const outline = !!sfc.outline
     const codegen = generateScript({
       ts,
       compilerOptions: ctx.compilerOptions,
@@ -261,10 +293,11 @@ function createTsx(
       sfc: sfc,
       fileName,
       lang: getLang(),
+      outline,
       scriptRanges: getScriptRanges(),
       scriptSetupRanges: getScriptSetupRanges(),
       scriptSetupImportComponentNames: getSetupImportComponentNames(),
-      templateCodegen: getGeneratedTemplate(),
+      templateCodegen: outline ? undefined : getGeneratedTemplate(),
       destructuredPropNames: getSetupDestructuredPropNames(),
       templateRefNames: getSetupTemplateRefNames(),
       appendGlobalTypes: appendGlobalTypes(),
@@ -281,7 +314,7 @@ function createTsx(
       ...current.value,
       codes,
     }
-  })
+  }
 
   return {
     getScriptRanges,

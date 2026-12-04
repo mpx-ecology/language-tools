@@ -590,41 +590,54 @@ export function* generateSingleMustache(
   )
 }
 
+const propsCodeInfoPresets = [0, 1, 2, 3, 4, 5, 6, 7].map(
+  (mask): MpxCodeInformation => {
+    const strictPropsCheck = (mask & 4) !== 0
+    const hasMultipleComponentCandidates = (mask & 2) !== 0
+    const suppressDuplicateAtModeProp = (mask & 1) !== 0
+    return {
+      // HTML custom data always owns prop completion so it can insert `name=""`.
+      // Keep TypeScript's richer native hover for a single component candidate,
+      // but disable it for multi-path components because QuickInfo only shows
+      // one branch; their merged union hover is provided by the HTML service.
+      ...(hasMultipleComponentCandidates
+        ? codeFeatures.navigationAndVerification
+        : codeFeatures.withoutHighlightAndCompletion),
+      verification: {
+        shouldReport(_source, code) {
+          // Multiple conditional variants of one prop are valid because Mpx only
+          // keeps the branch for the active platform. Earlier values are checked
+          // separately by generateAtModePropChecks(); suppress only TypeScript's
+          // duplicate-key diagnostic in the main props object.
+          if (suppressDuplicateAtModeProp && String(code) === '1117') {
+            return false
+          }
+          // https://typescript.tv/errors/#ts2353
+          // https://typescript.tv/errors/#ts2561
+          if (
+            !strictPropsCheck &&
+            (String(code) === '2353' || String(code) === '2561')
+          ) {
+            return false
+          }
+          return true
+        },
+      },
+    }
+  },
+)
+
 function getPropsCodeInfo(
   ctx: TemplateCodegenContext,
   strictPropsCheck: boolean,
   hasMultipleComponentCandidates: boolean,
   suppressDuplicateAtModeProp: boolean,
 ): MpxCodeInformation {
-  return ctx.resolveCodeFeatures({
-    // HTML custom data always owns prop completion so it can insert `name=""`.
-    // Keep TypeScript's richer native hover for a single component candidate,
-    // but disable it for multi-path components because QuickInfo only shows
-    // one branch; their merged union hover is provided by the HTML service.
-    ...(hasMultipleComponentCandidates
-      ? codeFeatures.navigationAndVerification
-      : codeFeatures.withoutHighlightAndCompletion),
-    verification: {
-      shouldReport(_source, code) {
-        // Multiple conditional variants of one prop are valid because Mpx only
-        // keeps the branch for the active platform. Earlier values are checked
-        // separately by generateAtModePropChecks(); suppress only TypeScript's
-        // duplicate-key diagnostic in the main props object.
-        if (suppressDuplicateAtModeProp && String(code) === '1117') {
-          return false
-        }
-        // https://typescript.tv/errors/#ts2353
-        // https://typescript.tv/errors/#ts2561
-        if (
-          !strictPropsCheck &&
-          (String(code) === '2353' || String(code) === '2561')
-        ) {
-          return false
-        }
-        return true
-      },
-    },
-  })
+  const mask =
+    (strictPropsCheck ? 4 : 0) |
+    (hasMultipleComponentCandidates ? 2 : 0) |
+    (suppressDuplicateAtModeProp ? 1 : 0)
+  return ctx.resolveCodeFeatures(propsCodeInfoPresets[mask])
 }
 
 function getModelPropName(

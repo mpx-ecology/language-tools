@@ -209,6 +209,155 @@ it('invalidates application consumers when a packages entry changes its manifest
   }
 })
 
+it('collects disposed MpxVirtualCode instances across template compilation, app subscriptions, and retained service snapshots', async () => {
+  // Let any async FSWatcher close handles from earlier tests finish tearing down.
+  await new Promise(resolve => setTimeout(resolve, 50))
+  expect(queryObjects(MpxVirtualCode, { format: 'count' })).toBe(0)
+
+  const options = getDefaultCompilerOptions()
+  options.__setupedGlobalTypes = true
+  const appFile = '/gc-test/app.mpx'
+  const pageFile = '/gc-test/pages/index.mpx'
+  const appSource = ts.ScriptSnapshot.fromString(
+    '<script type="application/json">{"usingComponents":{"panel":"../panel.mpx"}}</script>',
+  )
+  const pageSource = ts.ScriptSnapshot.fromString(
+    '<template><view wx:if="{{ ok }}">{{ msg }}</view></template>\n<script lang="ts">createComponent({ data: { ok: true, msg: "hi" } })</script>\n<script type="application/json">{"usingComponents":{"panel":"../panel.mpx"}}</script>',
+  )
+  const plugin = createMpxLanguagePlugin(
+    ts,
+    { configFilePath: '/gc-test/tsconfig.json' },
+    options,
+    (name: string) => name,
+    undefined,
+    false,
+    { serviceScriptOnly: true },
+  )
+  const language = createLanguage([plugin], new Map(), () => {})
+  let retainedSnapshot: ts.IScriptSnapshot | undefined
+  try {
+    const setupAndDeletePage = () => {
+      language.scripts.set(appFile, appSource, 'mpx')
+      const pageScript = language.scripts.set(pageFile, pageSource, 'mpx')!
+      const root = pageScript.generated!.root as MpxVirtualCode
+      // Trigger template compilation, app signal subscription, and embedded snapshot creation.
+      expect(root.sfc.usingComponents?.has('panel')).toBe(true)
+      expect(root.sfc.resolvedUsingComponents?.result).toBeDefined()
+      retainedSnapshot =
+        plugin.typescript!.getServiceScript(root)!.code.snapshot
+      expect(retainedSnapshot.getLength()).toBeGreaterThan(0)
+      language.scripts.delete(pageFile)
+    }
+    setupAndDeletePage()
+    // @vue/compiler-core currentOptions, alien-signals deps, and retained snapshots must not pin page.
+    expect(queryObjects(MpxVirtualCode, { format: 'count' })).toBe(1)
+
+    language.scripts.delete(appFile)
+    plugin.dispose()
+    expect(queryObjects(MpxVirtualCode, { format: 'count' })).toBe(0)
+    expect(
+      retainedSnapshot!.getText(0, retainedSnapshot!.getLength()),
+    ).toContain('export default __VLS_self')
+  } finally {
+    plugin.dispose()
+  }
+})
+
+it('skips template codegen and JSON imports in outline mode and promotes cleanly to full mode', () => {
+  const options = getDefaultCompilerOptions()
+  options.__setupedGlobalTypes = true
+  let outline = true
+  const plugin = createMpxLanguagePlugin(
+    ts,
+    { configFilePath: '/outline-test/tsconfig.json' },
+    options,
+    (name: string) => name,
+    undefined,
+    false,
+    { serviceScriptOnly: true, isOutlineFile: () => outline },
+  )
+  const language = createLanguage([plugin], new Map(), () => {})
+  const readServiceText = (fileName: string, sourceText: string) => {
+    const sourceScript = language.scripts.set(
+      fileName,
+      ts.ScriptSnapshot.fromString(sourceText),
+      'mpx',
+    )!
+    const root = sourceScript.generated!.root as MpxVirtualCode
+    const snap = plugin.typescript!.getServiceScript(root)!.code.snapshot
+    return snap.getText(0, snap.getLength())
+  }
+  const promoteAndRead = (fileName: string, sourceText: string) => {
+    outline = false
+    const existing = language.scripts.get(fileName)!
+    existing.isAssociationDirty = true
+    const next = language.scripts.set(
+      fileName,
+      ts.ScriptSnapshot.fromString(sourceText),
+      'mpx',
+    )!
+    const snap = plugin.typescript!.getServiceScript(next.generated!.root)!.code
+      .snapshot
+    return snap.getText(0, snap.getLength())
+  }
+  try {
+    const optionsSource = `<template><view>{{ brokenExpr }}</view></template>
+<script lang="ts">
+createComponent({
+  properties: { title: { type: String } },
+  methods: { ping() { return 'pong' } },
+})
+</script>
+<script type="application/json">{"usingComponents":{"panel":"./panel"}}</script>`
+    outline = true
+    const optionsOutlineText = readServiceText(
+      '/outline-test/options.mpx',
+      optionsSource,
+    )
+    expect(optionsOutlineText).toContain('export default __VLS_self')
+    expect(optionsOutlineText).not.toContain('brokenExpr')
+    expect(optionsOutlineText).not.toContain('./panel')
+    expect(optionsOutlineText).not.toContain('__VLS_templateContext')
+    // Raw options literal must appear once (no duplicate properties/methods AST).
+    expect(optionsOutlineText.match(/methods:\s*\{\s*ping\(\)/g)).toHaveLength(
+      1,
+    )
+
+    const optionsFullText = promoteAndRead(
+      '/outline-test/options.mpx',
+      optionsSource,
+    )
+    expect(optionsFullText).toContain('brokenExpr')
+    expect(optionsFullText).toContain('./panel')
+    expect(optionsFullText).toContain('__VLS_templateContext')
+
+    const setupSource = `<template><view>{{ missingRef }}</view></template>
+<script setup lang="ts">
+defineOptions({ properties: { count: Number } })
+const props = defineProps<{ label: string }>()
+defineExpose({ props })
+</script>
+<script type="application/json">{"usingComponents":{"badge":"./badge"}}</script>`
+    outline = true
+    const setupOutlineText = readServiceText(
+      '/outline-test/setup.mpx',
+      setupSource,
+    )
+    expect(setupOutlineText).toContain('export default __VLS_self')
+    expect(setupOutlineText).not.toContain('missingRef')
+    expect(setupOutlineText).not.toContain('./badge')
+    expect(
+      setupOutlineText.match(/properties:\s*\{\s*count:\s*Number\s*\}/g),
+    ).toHaveLength(1)
+
+    const setupFullText = promoteAndRead('/outline-test/setup.mpx', setupSource)
+    expect(setupFullText).toContain('missingRef')
+    expect(setupFullText).toContain('./badge')
+  } finally {
+    plugin.dispose()
+  }
+})
+
 it('shares missing app lookups within a graph while preserving live associations and the next graph', () => {
   const root = '/mpx-application-lookup-test'
   const plugin = createMpxLanguagePlugin(

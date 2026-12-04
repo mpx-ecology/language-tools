@@ -97,29 +97,35 @@ export function createTsAst(
   astHolder: any,
   text: string,
 ) {
-  if (astHolder.__volar_ast_text !== text) {
-    let cache: Map<string, ts.SourceFile> | undefined
-    if (text.length <= maxSharedExpressionLength) {
-      cache = expressionSyntax.get(ts)
-      if (!cache) expressionSyntax.set(ts, (cache = new Map()))
-    }
-    let ast = cache?.get(text)
-    if (!ast) {
-      ast = ts.createSourceFile(
+  if (text.length > maxSharedExpressionLength) {
+    if (astHolder.__volar_ast_text !== text) {
+      astHolder.__volar_ast_text = text
+      astHolder.__volar_ast = ts.createSourceFile(
         'mpx_ast.ts',
-        cache ? text.split('').join('') : text,
+        text,
         99 satisfies ts.ScriptTarget.Latest,
       )
-      if (cache) {
-        if (cache.size >= maxSharedExpressions)
-          cache.delete(cache.keys().next().value!)
-        cache.set(ast.text, ast)
-      }
     }
-    astHolder.__volar_ast_text = text
-    astHolder.__volar_ast = ast
+    return astHolder.__volar_ast as ts.SourceFile
   }
-  return astHolder.__volar_ast as ts.SourceFile
+  if ('__volar_ast' in astHolder) {
+    astHolder.__volar_ast_text = undefined
+    astHolder.__volar_ast = undefined
+  }
+  let cache = expressionSyntax.get(ts)
+  if (!cache) expressionSyntax.set(ts, (cache = new Map()))
+  let ast = cache.get(text)
+  if (!ast) {
+    ast = ts.createSourceFile(
+      'mpx_ast.ts',
+      text.split('').join(''),
+      99 satisfies ts.ScriptTarget.Latest,
+    )
+    if (cache.size >= maxSharedExpressions)
+      cache.delete(cache.keys().next().value!)
+    cache.set(ast.text, ast)
+  }
+  return ast
 }
 
 export function generateSfcBlockSection(

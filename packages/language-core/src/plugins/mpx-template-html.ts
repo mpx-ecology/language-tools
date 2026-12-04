@@ -33,6 +33,7 @@ const plugin: MpxLanguagePlugin = ({ modules }) => {
 
         // @ts-expect-error ignore
         result.__addedSuffix = addedSuffix
+        result.code = addedSuffix ? template : ''
         result.ast.children = transformMpxTemplateNodes(
           result.ast.children,
           options,
@@ -42,13 +43,12 @@ const plugin: MpxLanguagePlugin = ({ modules }) => {
     },
 
     updateSFCTemplate(oldResult, change) {
-      oldResult.code =
-        oldResult.code.slice(0, change.start) +
-        change.newText +
-        oldResult.code.slice(change.end)
-
       // @ts-expect-error ignore
       if (oldResult.__addedSuffix) {
+        oldResult.code =
+          oldResult.code.slice(0, change.start) +
+          change.newText +
+          oldResult.code.slice(change.end)
         const originalTemplate = oldResult.code.slice(0, -1) // remove added '>'
         if (!shouldAddSuffix.test(originalTemplate)) {
           return undefined

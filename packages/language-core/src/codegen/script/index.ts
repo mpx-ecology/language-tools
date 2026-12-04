@@ -28,6 +28,7 @@ export interface ScriptCodegenOptions {
   sfc: Sfc
   fileName: string
   lang: string
+  outline?: boolean
   scriptRanges: ScriptRanges | undefined
   scriptSetupRanges: ScriptSetupRanges | undefined
   scriptSetupImportComponentNames: Set<string>
@@ -80,10 +81,17 @@ export function* generateScript(
       options.scriptSetupRanges,
     )
   }
-  // Keep JSON path completion imports near the real import section so the
-  // generated script layout stays close to vue-language-tools.
-  yield* generateJsonComponents(options)
-  yield* generateTemplateRefs(options)
+  if (!options.outline) {
+    // Keep JSON path completion imports near the real import section so the
+    // generated script layout stays close to vue-language-tools.
+    yield* generateJsonComponents(options)
+    yield* generateTemplateRefs(options)
+  } else if (
+    options.scriptSetupRanges?.useTemplateRef.length ||
+    options.scriptSetupRanges?.useContext.length
+  ) {
+    yield `type __VLS_TemplateRefs = Record<string, any>${endOfLine}`
+  }
   if (options.sfc.script && options.scriptRanges) {
     const { createComponentObj } = options.scriptRanges
     const isCreateComponentRawObject =
@@ -130,29 +138,61 @@ export function* generateScript(
       }
     } else if (createComponentObj && isCreateComponentRawObject) {
       // raw script
-      yield generateSfcBlockSection(
-        options.sfc.script,
-        0,
-        options.sfc.script.content.length,
-        codeFeatures.all,
-      )
-      // Capture the source options before applying Mpx's constrained inference.
-      // This keeps IDE metadata available if the strict instance collapses.
-      yield `const __VLS_rawOptions = __VLS_CaptureOptions(`
-      yield* generateDefineComponent(
-        options.sfc.script,
-        createComponentObj.expression.start,
-        createComponentObj.expression.end,
-        {
-          ...codeFeatures.all,
-          verification: false, // 避免重复报错
-          semantic: false, // 避免同一源码区间产生两套语义信息
-        },
-      )
-      yield `)${endOfLine}`
-      yield `const __VLS_defineComponent = ${OptionsComponentCtor[createComponentObj.ctor]}(__VLS_rawOptions)${endOfLine}`
-      yield `const __VLS_rawProperties = __VLS_GetRawProperties(__VLS_rawOptions)${endOfLine}`
-      yield `const __VLS_templateContext = __VLS_GetTemplateContext(__VLS_rawOptions)${endOfLine}`
+      if (options.outline) {
+        yield generateSfcBlockSection(
+          options.sfc.script,
+          0,
+          createComponentObj.start,
+          codeFeatures.all,
+        )
+        yield `;const __VLS_rawOptions = __VLS_CaptureOptions(`
+        yield* generateDefineComponent(
+          options.sfc.script,
+          createComponentObj.expression.start,
+          createComponentObj.expression.end,
+          codeFeatures.all,
+        )
+        yield `)${endOfLine}`
+        yield generateSfcBlockSection(
+          options.sfc.script,
+          createComponentObj.start,
+          createComponentObj.expression.start,
+          codeFeatures.all,
+        )
+        yield `__VLS_rawOptions`
+        yield generateSfcBlockSection(
+          options.sfc.script,
+          createComponentObj.expression.end,
+          options.sfc.script.content.length,
+          codeFeatures.all,
+        )
+        yield `const __VLS_defineComponent = ${OptionsComponentCtor[createComponentObj.ctor]}(__VLS_rawOptions)${endOfLine}`
+        yield `const __VLS_rawProperties = __VLS_GetRawProperties(__VLS_rawOptions)${endOfLine}`
+      } else {
+        yield generateSfcBlockSection(
+          options.sfc.script,
+          0,
+          options.sfc.script.content.length,
+          codeFeatures.all,
+        )
+        // Capture the source options before applying Mpx's constrained inference.
+        // This keeps IDE metadata available if the strict instance collapses.
+        yield `const __VLS_rawOptions = __VLS_CaptureOptions(`
+        yield* generateDefineComponent(
+          options.sfc.script,
+          createComponentObj.expression.start,
+          createComponentObj.expression.end,
+          {
+            ...codeFeatures.all,
+            verification: false, // 避免重复报错
+            semantic: false, // 避免同一源码区间产生两套语义信息
+          },
+        )
+        yield `)${endOfLine}`
+        yield `const __VLS_defineComponent = ${OptionsComponentCtor[createComponentObj.ctor]}(__VLS_rawOptions)${endOfLine}`
+        yield `const __VLS_rawProperties = __VLS_GetRawProperties(__VLS_rawOptions)${endOfLine}`
+        yield `const __VLS_templateContext = __VLS_GetTemplateContext(__VLS_rawOptions)${endOfLine}`
+      }
     } else {
       yield generateSfcBlockSection(
         options.sfc.script,

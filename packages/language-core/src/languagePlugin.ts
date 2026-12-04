@@ -66,7 +66,10 @@ export function createMpxLanguagePlugin<T>(
   asFileName: (scriptId: T) => string,
   asScriptId?: (fileName: string) => T,
   watchExternalDependencies = false,
-  options?: { serviceScriptOnly?: boolean },
+  options?: {
+    serviceScriptOnly?: boolean
+    isOutlineFile?: (fileName: string) => boolean
+  },
 ): LanguagePlugin<T, MpxVirtualCode> & {
   getExternalFilesVersion(
     fileName?: string,
@@ -75,6 +78,10 @@ export function createMpxLanguagePlugin<T>(
   getApplicationDependencies(fileName: string): readonly string[]
   getMissingApplicationDependencies(fileName: string): readonly string[]
   getTrackedApplications(): readonly string[]
+  getVirtualCodeFileNames(): readonly string[]
+  isTrackedApplication(fileName: string): boolean
+  isGlobalTypesOwner(fileName: string): boolean
+  getGlobalTypesVersion(fileName: string): number
   hasVirtualCode(fileName: string): boolean
   isApplicationDirty(fileName: string): boolean
   invalidateApplicationDependents(appFileName: string): void
@@ -113,6 +120,9 @@ export function createMpxLanguagePlugin<T>(
       : undefined,
   }
   const plugins = createPlugins(pluginContext)
+  const isOutline = (fileName: string) =>
+    pluginContext.serviceScriptOnly === true &&
+    options?.isOutlineFile?.(fileName) === true
   const applicationLookups = new Map<string, Map<string, Set<string>>>()
   const applicationConsumers = new Map<string, Set<string>>()
   const resolveComponent = createUsingComponentsPathResolver(
@@ -207,6 +217,22 @@ export function createMpxLanguagePlugin<T>(
     getTrackedApplications() {
       return [...applicationDependents.keys()]
     },
+    getVirtualCodeFileNames() {
+      return [...fileRegistry.keys()]
+    },
+    isTrackedApplication(fileName) {
+      return !!applicationDependents.get(fileName)?.size
+    },
+    isGlobalTypesOwner(fileName) {
+      return plugins.some(plugin => plugin.isGlobalTypesOwner?.(fileName))
+    },
+    getGlobalTypesVersion(fileName) {
+      for (const plugin of plugins) {
+        const version = plugin.getGlobalTypesVersion?.(fileName)
+        if (version) return version
+      }
+      return 0
+    },
     hasVirtualCode(fileName) {
       return fileRegistry.has(fileName)
     },
@@ -231,6 +257,7 @@ export function createMpxLanguagePlugin<T>(
       changedFiles.clear()
       externalProjectDirty = false
       if (ownsFileRegistry) {
+        for (const code of fileRegistry.values()) code.dispose()
         for (const plugin of plugins) plugin.dispose?.()
         fileRegistry.clear()
       }
@@ -248,12 +275,23 @@ export function createMpxLanguagePlugin<T>(
       const fileName = asFileName(scriptId)
       if (plugins.some(plugin => plugin.isValidFile?.(fileName, languageId))) {
         const hasDependents = !!applicationDependents.get(fileName)?.size
-        const code = fileRegistry.get(fileName)
-        if (code) {
-          code.update(snapshot)
-          updateApplication(scriptId, code, ctx)
+        const outline = isOutline(fileName)
+        const existing = fileRegistry.get(fileName)
+        if (existing) {
+          existing.setOutline(outline)
+          existing.update(snapshot)
+          if (!outline) {
+            updateApplication(scriptId, existing, ctx)
+          } else if (
+            applicationDependencies.has(fileName) ||
+            applicationLookups.has(fileName)
+          ) {
+            existing.setApplication(undefined)
+            updateApplicationDependencies(fileName)
+            updateApplicationLookups(fileName)
+          }
           if (hasDependents) notifyApplicationDependents(fileName)
-          return code
+          return existing
         } else {
           const code = new MpxVirtualCode(
             fileName,
@@ -262,9 +300,10 @@ export function createMpxLanguagePlugin<T>(
             mpxCompilerOptions,
             plugins,
             ts,
+            outline,
           )
           fileRegistry.set(fileName, code)
-          updateApplication(scriptId, code, ctx)
+          if (!outline) updateApplication(scriptId, code, ctx)
           if (hasDependents) notifyApplicationDependents(fileName)
           return code
         }
@@ -279,6 +318,7 @@ export function createMpxLanguagePlugin<T>(
       changedFiles.delete(fileName)
       if (!ownsFileRegistry) return
       if (fileRegistry.get(fileName) !== code) return
+      code.dispose()
       fileRegistry.delete(fileName)
       updateApplicationLookups(fileName)
       for (const plugin of plugins) plugin.disposeFile?.(fileName)
@@ -290,8 +330,19 @@ export function createMpxLanguagePlugin<T>(
       const prevExternalVersion = hasDependents
         ? code.externalDependencyVersion
         : undefined
+      const outline = isOutline(code.fileName)
+      code.setOutline(outline)
       code.update(snapshot)
-      updateApplication(scriptId, code, ctx)
+      if (!outline) {
+        updateApplication(scriptId, code, ctx)
+      } else if (
+        applicationDependencies.has(code.fileName) ||
+        applicationLookups.has(code.fileName)
+      ) {
+        code.setApplication(undefined)
+        updateApplicationDependencies(code.fileName)
+        updateApplicationLookups(code.fileName)
+      }
       if (
         hasDependents &&
         (prevJson !== getJsonBlockKey(code) ||
