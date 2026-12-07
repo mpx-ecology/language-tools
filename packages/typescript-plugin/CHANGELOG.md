@@ -3,6 +3,12 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## [1.26.2](https://github.com/mpx-ecology/language-tools/compare/v1.26.1...v1.26.2) (2026-12-07)
+
+### Bug Fixes
+
+* **typescript-plugin:** fix close leaks and trim memory ([d0e2a50](https://github.com/mpx-ecology/language-tools/commit/d0e2a501ee64b92fc7ab02eb06ddf01990487100))
+
 ## [1.26.1](https://github.com/mpx-ecology/language-tools/compare/v1.26.0...v1.26.1) (2026-12-04)
 
 **Note:** Version bump only for package @mpxjs/typescript-plugin
