@@ -30,7 +30,10 @@ const realMiniTypesDir = fs.realpathSync(
   ),
 )
 
-function createTsServerSession(files: Record<string, string>) {
+function createTsServerSession(
+  files: Record<string, string>,
+  setup?: (root: string) => void,
+) {
   const root = fs.realpathSync(
     fs.mkdtempSync(path.join(os.tmpdir(), 'mpx-tsserver-lifecycle-')),
   )
@@ -53,6 +56,7 @@ function createTsServerSession(files: Record<string, string>) {
     path.join(nodeModules, 'miniprogram-api-typings'),
     'dir',
   )
+  setup?.(root)
 
   const serverHost: ts.server.ServerHost = {
     ...ts.sys,
@@ -450,6 +454,153 @@ defineExpose({})
     }
 
     await new Promise(resolve => setTimeout(resolve, 50))
+    expect(queryObjects(MpxVirtualCode, { format: 'count' })).toBe(0)
+  })
+
+  it('canonicalizes symlinked external/resolved .mpx files, splits mixed batches, and frees memory on close', async () => {
+    const pkgStoreComp = `.store/ui-pkg/Comp.mpx`
+    const compSource = `<template>
+  <view>{{ label }}</view>
+</template>
+<script setup lang="ts">
+defineProps<{ label: string }>()
+function ping(count: number) {
+  return count + 1
+}
+defineExpose({ ping })
+</script>
+<script type="application/json">{"component":true}</script>`
+    const helperSource = `export function formatTitle(name: string) {
+  return name.toUpperCase()
+}\n`
+    const pageSource = `<template>
+  <comp wx:ref="comp" label="{{ formatTitle('hi') }}" />
+  <comp label="{{ 123 }}" />
+</template>
+<script setup lang="ts">
+import { formatTitle } from './helper'
+import Comp from 'ui-pkg/Comp.mpx'
+
+const { refs } = useContext()
+const validCall = refs.comp?.ping(1)
+const invalidCall = refs.comp?.ping('bad')
+void [Comp, validCall, invalidCall, formatTitle]
+</script>
+<script type="application/json">{"usingComponents":{"comp":"ui-pkg/Comp"}}</script>`
+    const closedConsumerSource = `<template>
+  <comp label="{{ 'ok' }}" />
+</template>
+<script setup lang="ts">
+import Comp from 'ui-pkg/Comp.mpx'
+void Comp
+</script>
+<script type="application/json">{"usingComponents":{"comp":"ui-pkg/Comp"}}</script>`
+
+    let realCompPath = ''
+    const run = () => {
+      const env = createTsServerSession(
+        {
+          'tsconfig.json': JSON.stringify({
+            compilerOptions: {
+              target: 'ES2022',
+              module: 'ESNext',
+              moduleResolution: 'node',
+              preserveSymlinks: false,
+              strict: true,
+              allowJs: true,
+              checkJs: true,
+              noEmit: true,
+              skipLibCheck: true,
+              baseUrl: '.',
+              paths: {
+                'ui-pkg/*': ['node_modules/ui-pkg/*'],
+              },
+            },
+            mpxCompilerOptions: {
+              strictTemplates: true,
+            },
+            include: ['src/**/*', 'node_modules/ui-pkg/**/*.mpx'],
+            files: ['node_modules/ui-pkg/alias.ts'],
+          }),
+          '.store/ui-pkg/package.json': JSON.stringify({
+            name: 'ui-pkg',
+            version: '1.0.0',
+          }),
+          '.store/ui-pkg/alias.ts': 'export const aliasFlag = true\n',
+          [pkgStoreComp]: compSource,
+          'src/helper.ts': helperSource,
+          'src/page.mpx': pageSource,
+          'src/closed-consumer.mpx': closedConsumerSource,
+        },
+        root => {
+          fs.symlinkSync(
+            path.join(root, '.store/ui-pkg'),
+            path.join(root, 'node_modules/ui-pkg'),
+            'dir',
+          )
+        },
+      )
+      realCompPath = fs
+        .realpathSync(env.filePath(pkgStoreComp))
+        .replace(/\\/g, '/')
+      try {
+        env.open('src/page.mpx')
+
+        const project = env.getProject('src/page.mpx')
+        const externalFiles = project.getExternalFiles()
+        expect(externalFiles).toContain(realCompPath)
+        expect(externalFiles).toContain(
+          env.filePath('node_modules/ui-pkg/alias.ts'),
+        )
+        expect(externalFiles).not.toContain(
+          env.filePath('.store/ui-pkg/alias.ts'),
+        )
+        const program = project.getLanguageService().getProgram()!
+        const compSourceFiles = program
+          .getSourceFiles()
+          .filter(sf => sf.fileName.endsWith('/Comp.mpx'))
+        expect(compSourceFiles.map(sf => sf.fileName)).toEqual([realCompPath])
+
+        const diags = env.send<ts.server.protocol.Diagnostic[]>(
+          'semanticDiagnosticsSync',
+          { file: env.filePath('src/page.mpx') },
+        )
+        expect(diags.some(d => d.code === 2307)).toBe(false)
+        expect(diags.some(d => d.code === 2322)).toBe(true)
+        expect(diags.some(d => d.code === 2345)).toBe(true)
+
+        const def = env.send<ts.server.protocol.DefinitionInfoAndBoundSpan>(
+          'definitionAndBoundSpan',
+          {
+            file: env.filePath('src/page.mpx'),
+            ...env.lineCol(pageSource, 'ping(1)', 1),
+          },
+        )
+        expect(def.definitions.some(d => d.file === realCompPath)).toBe(true)
+
+        const renameRes = env.send<ts.server.protocol.RenameResponseBody>(
+          'rename',
+          {
+            file: realCompPath,
+            ...env.lineCol(compSource, 'label: string', 1),
+          },
+        )
+        expect(renameRes.info.canRename).toBe(true)
+        expect(
+          renameRes.locs.some(loc => loc.file === env.filePath('src/page.mpx')),
+        ).toBe(true)
+        expect(
+          renameRes.locs.some(
+            loc => loc.file === env.filePath('src/closed-consumer.mpx'),
+          ),
+        ).toBe(true)
+      } finally {
+        env.dispose()
+      }
+    }
+
+    run()
+    await new Promise(resolve => setTimeout(resolve, 60))
     expect(queryObjects(MpxVirtualCode, { format: 'count' })).toBe(0)
   })
 })

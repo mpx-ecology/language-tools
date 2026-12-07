@@ -66,7 +66,12 @@ export function createMpxLanguagePlugin<T>(
   asFileName: (scriptId: T) => string,
   asScriptId?: (fileName: string) => T,
   watchExternalDependencies = false,
-  options?: { serviceScriptOnly?: boolean },
+  options?: {
+    serviceScriptOnly?: boolean
+    isFileOpen?: (fileName: string) => boolean
+    maxHydratedClosedFiles?: number
+    shouldDetachHostSnapshot?: () => boolean
+  },
 ): LanguagePlugin<T, MpxVirtualCode> & {
   getExternalFilesVersion(
     fileName?: string,
@@ -79,6 +84,7 @@ export function createMpxLanguagePlugin<T>(
   hasVirtualCode(fileName: string): boolean
   isApplicationDirty(fileName: string): boolean
   invalidateApplicationDependents(appFileName: string): void
+  trimHydratedVirtualCodes(): void
   dispose(): void
   withComponentFileStats<R>(run: () => R): R
 } {
@@ -124,6 +130,7 @@ export function createMpxLanguagePlugin<T>(
             markChangedFile(page)
         }
       : undefined,
+    getComponentFileStats,
   )
   // Lifecycle-sensitive code and plugins must belong to their creating project.
   const ownsFileRegistry =
@@ -137,6 +144,55 @@ export function createMpxLanguagePlugin<T>(
         getFileRegistryKey(compilerOptions, mpxCompilerOptions, plugins),
         mpxCompilerOptions.plugins,
       )
+  const lazyServiceScript =
+    pluginContext.serviceScriptOnly === true &&
+    !mpxCompilerOptions.plugins.length
+  const maxHydratedClosedFiles = Math.max(
+    0,
+    options?.maxHydratedClosedFiles ?? 32,
+  )
+  const hydratedFiles = new Set<MpxVirtualCode>()
+  const hydratedClosedLru = new Set<MpxVirtualCode>()
+  const activeApplicationFiles = new Set<string>()
+  const shouldKeepHydrated = (fileName: string) =>
+    !!options?.isFileOpen?.(fileName) ||
+    !!applicationDependents.get(fileName)?.size ||
+    activeApplicationFiles.has(fileName)
+  const resolveApplicationForFile = (appFileName: string) => {
+    const appCode = fileRegistry.get(appFileName)
+    return appCode?.sfc.json
+      ? { fileName: appFileName, json: appCode.sfc.json }
+      : undefined
+  }
+  const promoteHydratedClosed = (code: MpxVirtualCode) => {
+    hydratedClosedLru.delete(code)
+    hydratedClosedLru.add(code)
+    while (hydratedClosedLru.size > maxHydratedClosedFiles) {
+      const victim = hydratedClosedLru.values().next().value
+      if (!victim) break
+      hydratedClosedLru.delete(victim)
+      if (victim === code || shouldKeepHydrated(victim.fileName)) continue
+      hydratedFiles.delete(victim)
+      victim.dehydrate()
+    }
+  }
+  const onHydrate = (code: MpxVirtualCode) => {
+    hydratedFiles.add(code)
+    if (shouldKeepHydrated(code.fileName)) {
+      hydratedClosedLru.delete(code)
+      return
+    }
+    promoteHydratedClosed(code)
+  }
+  const lifecycleOptions = lazyServiceScript
+    ? {
+        lazyServiceScript: true,
+        shouldKeepHydrated,
+        resolveApplication: resolveApplicationForFile,
+        onHydrate,
+        shouldDetachHostSnapshot: options?.shouldDetachHostSnapshot,
+      }
+    : undefined
 
   return {
     withComponentFileStats(run) {
@@ -223,6 +279,29 @@ export function createMpxLanguagePlugin<T>(
     invalidateApplicationDependents(appFileName) {
       notifyApplicationDependents(appFileName)
     },
+    trimHydratedVirtualCodes() {
+      if (!lazyServiceScript || !hydratedFiles.size) return
+      for (const code of [...hydratedFiles]) {
+        if (!code.isHydrated) {
+          hydratedFiles.delete(code)
+          hydratedClosedLru.delete(code)
+          continue
+        }
+        if (shouldKeepHydrated(code.fileName)) {
+          hydratedClosedLru.delete(code)
+        } else if (!hydratedClosedLru.has(code)) {
+          hydratedClosedLru.add(code)
+        }
+      }
+      while (hydratedClosedLru.size > maxHydratedClosedFiles) {
+        const victim = hydratedClosedLru.values().next().value
+        if (!victim) break
+        hydratedClosedLru.delete(victim)
+        if (shouldKeepHydrated(victim.fileName)) continue
+        hydratedFiles.delete(victim)
+        victim.dehydrate()
+      }
+    },
     dispose() {
       resolveComponent.dispose()
       applicationLookups.clear()
@@ -233,6 +312,9 @@ export function createMpxLanguagePlugin<T>(
       consumerApplicationVersions.clear()
       seenApplicationVersions.clear()
       changedFiles.clear()
+      hydratedFiles.clear()
+      hydratedClosedLru.clear()
+      activeApplicationFiles.clear()
       externalProjectDirty = false
       if (ownsFileRegistry) {
         for (const code of fileRegistry.values()) code.dispose()
@@ -267,6 +349,7 @@ export function createMpxLanguagePlugin<T>(
             mpxCompilerOptions,
             plugins,
             ts,
+            lifecycleOptions,
           )
           fileRegistry.set(fileName, code)
           updateApplication(scriptId, code, ctx)
@@ -277,6 +360,9 @@ export function createMpxLanguagePlugin<T>(
     },
     disposeVirtualCode(_scriptId, code) {
       const { fileName } = code
+      hydratedFiles.delete(code)
+      hydratedClosedLru.delete(code)
+      activeApplicationFiles.delete(fileName)
       updateApplicationDependencies(fileName)
       seenApplicationVersions.delete(fileName)
       consumerApplicationVersions.delete(fileName)
@@ -345,44 +431,48 @@ export function createMpxLanguagePlugin<T>(
     let lookups: Map<string, Set<string>> | undefined
     const probedApps = new Set<string>()
     const existingApps = new Set<string>()
-    code.setApplication(
-      resolveApplication(
-        ts,
-        code.fileName,
-        typeof configPath === 'string' ? path.dirname(configPath) : undefined,
-        fileName => {
-          probedApps.add(fileName)
-          if (missingAssociatedFiles?.has(fileName)) return
-          const source = ctx.getAssociatedScript(toId(fileName))
-          if (!source) {
-            missingAssociatedFiles?.add(fileName)
-            return
-          }
-          existingApps.add(fileName)
-          // Only snapshot-sync via Volar; do not leave targetIds edges on
-          // app.mpx, otherwise TS requests for app.mpx get routed to pages.
-          if (source.targetIds && !source.targetIds.delete(scriptId)) {
-            for (const targetId of source.targetIds) {
-              if (asFileName(targetId) === code.fileName) {
-                source.targetIds.delete(targetId)
-              }
+    const resolvedApplication = resolveApplication(
+      ts,
+      code.fileName,
+      typeof configPath === 'string' ? path.dirname(configPath) : undefined,
+      fileName => {
+        probedApps.add(fileName)
+        if (missingAssociatedFiles?.has(fileName)) return
+        const source = ctx.getAssociatedScript(toId(fileName))
+        if (!source) {
+          missingAssociatedFiles?.add(fileName)
+          return
+        }
+        existingApps.add(fileName)
+        // Only snapshot-sync via Volar; do not leave targetIds edges on
+        // app.mpx, otherwise TS requests for app.mpx get routed to pages.
+        if (source.targetIds && !source.targetIds.delete(scriptId)) {
+          for (const targetId of source.targetIds) {
+            if (asFileName(targetId) === code.fileName) {
+              source.targetIds.delete(targetId)
             }
           }
-          return source.generated?.root instanceof MpxVirtualCode
-            ? source.generated.root.sfc
-            : undefined
-        },
-        (request, importer) => {
-          if (!watchExternalDependencies)
-            return resolveComponent(request, importer)
-          lookups ??= new Map()
-          let requests = lookups.get(importer)
-          if (!requests) lookups.set(importer, (requests = new Set()))
-          requests.add(request)
-          return resolveComponent(request, importer, code.fileName)
-        },
-      ),
+        }
+        return source.generated?.root instanceof MpxVirtualCode
+          ? source.generated.root.sfc
+          : undefined
+      },
+      (request, importer) => {
+        if (!watchExternalDependencies)
+          return resolveComponent(request, importer)
+        lookups ??= new Map()
+        let requests = lookups.get(importer)
+        if (!requests) lookups.set(importer, (requests = new Set()))
+        requests.add(request)
+        return resolveComponent(request, importer, code.fileName)
+      },
     )
+    if (resolvedApplication?.fileName) {
+      activeApplicationFiles.add(resolvedApplication.fileName)
+      const appCode = fileRegistry.get(resolvedApplication.fileName)
+      if (appCode) hydratedClosedLru.delete(appCode)
+    }
+    code.setApplication(resolvedApplication)
     updateApplicationLookups(code.fileName, lookups)
     updateApplicationDependencies(code.fileName, probedApps, existingApps)
     seenApplicationVersions.set(

@@ -23,8 +23,18 @@ const project2Service = new WeakMap<
   [mpx.Language, ts.LanguageServiceHost, ts.LanguageService]
 >()
 
-export = createLanguageServicePlugin((ts, info) => {
+const canonicalExternalFilesCache = new WeakMap<string[], string[]>()
+const projectMpxExtensions = new WeakMap<ts.server.Project, string[]>()
+
+const basePluginFactory = createLanguageServicePlugin((ts, info) => {
   const mpxOptions = getMpxCompilerOptions()
+  const mpxExtensions = mpx.getAllExtensions(mpxOptions)
+  projectMpxExtensions.set(info.project, mpxExtensions)
+  let hostSnapshotDepth = 0
+  const isFileOpen = (fileName: string) => {
+    const { projectService } = info.project
+    return projectService.openFiles.has(projectService.toPath(fileName))
+  }
   const languagePlugin = mpx.createMpxLanguagePlugin<string>(
     ts,
     info.languageServiceHost.getCompilationSettings(),
@@ -32,7 +42,11 @@ export = createLanguageServicePlugin((ts, info) => {
     identity,
     undefined,
     true,
-    { serviceScriptOnly: true },
+    {
+      serviceScriptOnly: true,
+      isFileOpen,
+      shouldDetachHostSnapshot: () => hostSnapshotDepth > 0,
+    },
   )
 
   // Install before Volar captures filesystem methods for module resolution.
@@ -109,6 +123,7 @@ export = createLanguageServicePlugin((ts, info) => {
               return updateGraph()
             } finally {
               recordTrackedApplications()
+              languagePlugin.trimHydratedVirtualCodes()
             }
           }),
         )
@@ -131,6 +146,7 @@ export = createLanguageServicePlugin((ts, info) => {
             }
           } finally {
             languagePlugin.dispose()
+            projectMpxExtensions.delete(info.project)
             project2Service.delete(info.project)
           }
         }
@@ -150,6 +166,177 @@ export = createLanguageServicePlugin((ts, info) => {
           info.project.updateGraph()
         }
         return service
+      }
+      const withDetachedHostSnapshot = <T>(run: () => T): T => {
+        hostSnapshotDepth++
+        try {
+          return run()
+        } finally {
+          hostSnapshotDepth--
+        }
+      }
+      const getScriptSnapshot = info.languageServiceHost.getScriptSnapshot.bind(
+        info.languageServiceHost,
+      )
+      info.languageServiceHost.getScriptSnapshot = fileName =>
+        withDetachedHostSnapshot(() => getScriptSnapshot(fileName))
+      const getScriptKind = info.languageServiceHost.getScriptKind?.bind(
+        info.languageServiceHost,
+      )
+      if (getScriptKind) {
+        info.languageServiceHost.getScriptKind = fileName =>
+          withDetachedHostSnapshot(() => getScriptKind(fileName))
+      }
+      if (mpxExtensions.length) {
+        const isMpxExtension = (fileName: string) =>
+          mpxExtensions.some(ext => fileName.endsWith(ext))
+        const realpath = info.languageServiceHost.realpath?.bind(
+          info.languageServiceHost,
+        )
+        const shouldCanonicalize = (
+          redirectedReference: ts.ResolvedProjectReference | undefined,
+          options: ts.CompilerOptions,
+        ) =>
+          !!realpath &&
+          !(redirectedReference?.commandLine.options ?? options)
+            .preserveSymlinks
+        const canonicalizeResolvedModule = <
+          T extends ts.ResolvedModule | undefined,
+        >(
+          resolved: T,
+        ): T => {
+          if (
+            !realpath ||
+            !resolved ||
+            !isMpxExtension(resolved.resolvedFileName)
+          ) {
+            return resolved
+          }
+          let real: string
+          try {
+            real = realpath(resolved.resolvedFileName).replace(
+              windowsPathReg,
+              '/',
+            )
+          } catch {
+            return resolved
+          }
+          if (real && real !== resolved.resolvedFileName) {
+            const prev = resolved.resolvedFileName
+            resolved.resolvedFileName = real
+            if (languagePlugin.hasVirtualCode(prev) && !isFileOpen(prev)) {
+              language.scripts.delete(prev)
+            }
+          }
+          return resolved
+        }
+        const canonicalizeResolvedMpx = <
+          R extends ts.ResolvedModuleWithFailedLookupLocations,
+        >(
+          result: R,
+        ): R => {
+          canonicalizeResolvedModule(result.resolvedModule)
+          return result
+        }
+        const resolveModuleNameLiterals =
+          info.languageServiceHost.resolveModuleNameLiterals?.bind(
+            info.languageServiceHost,
+          )
+        if (resolveModuleNameLiterals) {
+          info.languageServiceHost.resolveModuleNameLiterals = (
+            moduleLiterals,
+            containingFile,
+            redirectedReference,
+            options,
+            containingSourceFile,
+            reusedNames,
+          ) => {
+            const canonicalize = shouldCanonicalize(
+              redirectedReference,
+              options,
+            )
+            const nonMpxIndices: number[] = []
+            const mpxIndices: number[] = []
+            for (let i = 0; i < moduleLiterals.length; i++) {
+              if (isMpxExtension(moduleLiterals[i].text)) {
+                mpxIndices.push(i)
+              } else {
+                nonMpxIndices.push(i)
+              }
+            }
+            // Split mixed batches so non-Mpx imports stay on TypeScript's
+            // batched resolver instead of falling back per-literal in Volar.
+            if (nonMpxIndices.length === 0 || mpxIndices.length === 0) {
+              const results = resolveModuleNameLiterals(
+                moduleLiterals,
+                containingFile,
+                redirectedReference,
+                options,
+                containingSourceFile,
+                reusedNames,
+              )
+              return canonicalize && mpxIndices.length > 0
+                ? results.map(canonicalizeResolvedMpx)
+                : results
+            }
+            const nonMpxResults = resolveModuleNameLiterals(
+              nonMpxIndices.map(i => moduleLiterals[i]),
+              containingFile,
+              redirectedReference,
+              options,
+              containingSourceFile,
+              reusedNames,
+            )
+            const mpxResults = resolveModuleNameLiterals(
+              mpxIndices.map(i => moduleLiterals[i]),
+              containingFile,
+              redirectedReference,
+              options,
+              containingSourceFile,
+              undefined,
+            )
+            const merged =
+              new Array<ts.ResolvedModuleWithFailedLookupLocations>(
+                moduleLiterals.length,
+              )
+            for (let i = 0; i < nonMpxIndices.length; i++) {
+              merged[nonMpxIndices[i]] = nonMpxResults[i]
+            }
+            for (let i = 0; i < mpxIndices.length; i++) {
+              const res = mpxResults[i]
+              merged[mpxIndices[i]] = canonicalize
+                ? canonicalizeResolvedMpx(res)
+                : res
+            }
+            return merged
+          }
+        }
+        const resolveModuleNames =
+          info.languageServiceHost.resolveModuleNames?.bind(
+            info.languageServiceHost,
+          )
+        if (resolveModuleNames) {
+          info.languageServiceHost.resolveModuleNames = (
+            moduleNames,
+            containingFile,
+            reusedNames,
+            redirectedReference,
+            options,
+            containingSourceFile,
+          ) => {
+            const results = resolveModuleNames(
+              moduleNames,
+              containingFile,
+              reusedNames,
+              redirectedReference,
+              options,
+              containingSourceFile,
+            )
+            return shouldCanonicalize(redirectedReference, options)
+              ? results.map(canonicalizeResolvedModule)
+              : results
+          }
+        }
       }
       mpx.decorateMpxLanguageServiceHost(
         info.languageServiceHost,
@@ -200,6 +387,54 @@ export = createLanguageServicePlugin((ts, info) => {
     }
   }
 })
+
+const pluginFactory: ts.server.PluginModuleFactory = modules => {
+  const pluginModule = basePluginFactory(modules)
+  const getExternalFiles = pluginModule.getExternalFiles
+  if (!getExternalFiles) {
+    return pluginModule
+  }
+  return {
+    ...pluginModule,
+    getExternalFiles(project, updateLevel) {
+      const files = getExternalFiles(project, updateLevel)
+      const mpxExtensions = projectMpxExtensions.get(project)
+      if (
+        !mpxExtensions?.length ||
+        project.getCompilationSettings().preserveSymlinks ||
+        !project.realpath
+      ) {
+        return files
+      }
+      const cached = canonicalExternalFilesCache.get(files)
+      if (cached) {
+        return cached
+      }
+      const isMpxExtension = (fileName: string) =>
+        mpxExtensions.some(ext => fileName.endsWith(ext))
+      const result: string[] = []
+      const seen = new Set<string>()
+      for (const file of files) {
+        let canonical = file
+        if (isMpxExtension(file)) {
+          try {
+            canonical = project.realpath(file).replace(windowsPathReg, '/')
+          } catch {
+            // Keep unresolved entries intact.
+          }
+        }
+        if (!seen.has(canonical)) {
+          seen.add(canonical)
+          result.push(canonical)
+        }
+      }
+      canonicalExternalFilesCache.set(files, result)
+      return result
+    },
+  }
+}
+
+export = pluginFactory
 
 // Registered once per tsserver Session without capturing any per-project state.
 function addMpxCommands(

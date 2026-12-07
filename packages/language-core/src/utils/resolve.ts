@@ -11,11 +11,30 @@ const missingFile = Object.assign(new Error('File not found'), {
   stack: '',
 })
 
+type JsonCache = Map<
+  string,
+  { version: string; value: Record<string, unknown> | undefined }
+>
+
+function readCachedJson(
+  cache: JsonCache,
+  fileName: string,
+  version: string,
+): Record<string, unknown> | undefined {
+  const cached = cache.get(fileName)
+  if (cached?.version === version) return cached.value
+  const value: Record<string, unknown> = JSON.parse(
+    fs.readFileSync(fileName, 'utf8'),
+  )
+  cache.set(fileName, { version, value })
+  return value
+}
+
 /** Map aliases first; use the same file/package rules as relative requests. */
 export function createTsConfigPathResolver(
   compilerConfig: ts.CompilerOptions,
   resolveRequest: ResolveFile,
-  trackDependency: (fileName: string, content?: boolean) => void,
+  trackDependency: (fileName: string, content?: boolean) => string,
 ) {
   const pathsBasePath =
     typeof compilerConfig.pathsBasePath === 'string'
@@ -25,20 +44,33 @@ export function createTsConfigPathResolver(
     typeof compilerConfig.configFilePath === 'string'
       ? path.dirname(compilerConfig.configFilePath)
       : process.cwd()
+  const paths = compilerConfig.paths ?? {}
+  const hasAbsoluteOrWildcardRootPattern = Object.keys(paths).some(
+    pattern =>
+      pattern.startsWith('*') ||
+      pattern.startsWith('/') ||
+      /^[A-Za-z]:/.test(pattern),
+  )
   const matcher = createMatchPath(
     compilerConfig.baseUrl ?? pathsBasePath ?? configDirectory,
-    compilerConfig.paths ?? {},
+    paths,
   )
+  const descriptions: JsonCache = new Map()
   return (request: string) => {
+    if (!hasAbsoluteOrWildcardRootPattern && path.isAbsolute(request)) {
+      return undefined
+    }
     let probedPath: string | undefined
     let probedResult: string | undefined
     const matched = matcher(
       request,
       fileName => {
-        trackDependency(fileName, true)
+        const version = trackDependency(fileName, true)
+        if (!version) return undefined
         try {
-          return JSON.parse(fs.readFileSync(fileName, 'utf8'))
+          return readCachedJson(descriptions, fileName, version)
         } catch {
+          descriptions.set(fileName, { version, value: undefined })
           return undefined
         }
       },
@@ -60,10 +92,7 @@ export function createPackagePathResolver(
   trackDependency: (fileName: string, content?: boolean) => string,
   stat: (fileName: string) => fs.Stats | undefined,
 ) {
-  const descriptions = new Map<
-    string,
-    { version: string; value: Record<string, unknown> }
-  >()
+  const descriptions: JsonCache = new Map()
   const links = new Map<string, { version: string; target?: string }>()
   const syncOverrides = {
     statSync(fileName: string) {
@@ -87,13 +116,7 @@ export function createPackagePathResolver(
     readJsonSync(fileName: string) {
       const version = trackDependency(fileName, true)
       if (!version) throw missingFile
-      const cached = descriptions.get(fileName)
-      if (cached?.version === version) return cached.value
-      const value: Record<string, unknown> = JSON.parse(
-        fs.readFileSync(fileName, 'utf8'),
-      )
-      descriptions.set(fileName, { version, value })
-      return value
+      return readCachedJson(descriptions, fileName, version)
     },
   }
   const resolver = enhancedResolve.create.sync({
