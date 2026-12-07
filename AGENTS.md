@@ -17,6 +17,7 @@
 - Run the complete test suite with `pnpm test`.
 - Run a focused test with `pnpm exec vitest run <spec-file>`.
 - Run repository linting with `pnpm lint`.
+- Run the standardized performance & memory benchmark with `pnpm perf:bench -- --help`.
 - Do not edit generated `out`, `dist`, bundled extension JavaScript, or generated global-type files under `node_modules` directly.
 
 ## Regression workflow
@@ -48,6 +49,12 @@
 - Treat `verification`, `completion`, `semantic`, and `navigation` mapping capabilities independently. A duplicated source mapping can cause duplicate diagnostics, conflicting hover/semantic information, or incorrect navigation even when generated TypeScript compiles.
 - Preserve raw option metadata and source navigation when changing component code generation. Avoid fixing inference by broadly replacing types with `any` or by disabling unrelated mapping capabilities.
 - Changes to generated component/template context should normally test diagnostics and hover information; add mapping or definition assertions when the bug involves semantic tokens or navigation.
+
+## Performance benchmarking
+
+- Follow [docs/performance/benchmark.md](docs/performance/benchmark.md) and use [scripts/perf-benchmark.js](scripts/perf-benchmark.js) (`pnpm perf:bench`) to run sequential same-machine A/B comparisons for key PRs touching `language-core`, `typescript-plugin`, `language-service`, `language-server`, or TS/Volar upgrades.
+- Verify hard redlines (`dupMpxGroups === 0`, expected `hydratedNonApp`, `liveVcAfterClose === 0`, and semantic invariance) and inspect `rssMiB` vs `heapMiB` to rule out swap interference before judging cold-start timing deltas.
+- Keep default anonymization enabled (`--anonymize`) when pasting benchmark tables into PRs so internal repository names, paths, and business identifiers never leak.
 
 ## Change hygiene
 
