@@ -20,6 +20,7 @@ export interface MpxVirtualCodeLifecycleOptions {
   shouldKeepHydrated?: (fileName: string) => boolean
   resolveApplication?: (fileName: string) => Sfc['application']
   onHydrate?: (code: MpxVirtualCode) => void
+  shouldDetachHostSnapshot?: () => boolean
 }
 
 interface MpxVirtualCodeRuntime {
@@ -156,9 +157,15 @@ export class MpxVirtualCode implements VirtualCode {
     if (!this._lazyServiceScript || !this._hydrated) return
     this._runtime?.dispose()
     this._runtime = undefined
-    this._currentApplication = undefined
+    if (this._lifecycle?.resolveApplication) {
+      this._currentApplication = undefined
+    }
     this._serviceMappings = undefined
     this._serviceLinkedCodeMappings = undefined
+    // Rotate snapshot identity so Volar WeakMap caches can release old maps.
+    if (this._serviceText !== undefined) {
+      this._serviceSnapshot = createEmbeddedSnapshot(this._serviceText)
+    }
     this._hydrated = false
   }
 
@@ -299,7 +306,9 @@ export class MpxVirtualCode implements VirtualCode {
     if (!scriptCode) {
       if (!keepHydrated) {
         runtime.dispose()
-        this._currentApplication = undefined
+        if (this._lifecycle?.resolveApplication) {
+          this._currentApplication = undefined
+        }
       }
       this._serviceDirty = false
       this._serviceShell = undefined
@@ -338,7 +347,9 @@ export class MpxVirtualCode implements VirtualCode {
       this._lifecycle?.onHydrate?.(this)
     } else {
       runtime.dispose()
-      this._currentApplication = undefined
+      if (this._lifecycle?.resolveApplication) {
+        this._currentApplication = undefined
+      }
       this._serviceMappings = undefined
       this._serviceLinkedCodeMappings = undefined
     }
@@ -347,6 +358,12 @@ export class MpxVirtualCode implements VirtualCode {
       this._serviceLang = lang
       const getSnapshot = () => {
         this._ensureServiceShell(false)
+        if (
+          this._lifecycle?.shouldDetachHostSnapshot?.() &&
+          this._serviceText !== undefined
+        ) {
+          return createEmbeddedSnapshot(this._serviceText)
+        }
         return this._serviceSnapshot!
       }
       const getMappings = () => {

@@ -520,11 +520,13 @@ void Comp
               strictTemplates: true,
             },
             include: ['src/**/*', 'node_modules/ui-pkg/**/*.mpx'],
+            files: ['node_modules/ui-pkg/alias.ts'],
           }),
           '.store/ui-pkg/package.json': JSON.stringify({
             name: 'ui-pkg',
             version: '1.0.0',
           }),
+          '.store/ui-pkg/alias.ts': 'export const aliasFlag = true\n',
           [pkgStoreComp]: compSource,
           'src/helper.ts': helperSource,
           'src/page.mpx': pageSource,
@@ -544,10 +546,16 @@ void Comp
       try {
         env.open('src/page.mpx')
 
-        const program = env
-          .getProject('src/page.mpx')
-          .getLanguageService()
-          .getProgram()!
+        const project = env.getProject('src/page.mpx')
+        const externalFiles = project.getExternalFiles()
+        expect(externalFiles).toContain(realCompPath)
+        expect(externalFiles).toContain(
+          env.filePath('node_modules/ui-pkg/alias.ts'),
+        )
+        expect(externalFiles).not.toContain(
+          env.filePath('.store/ui-pkg/alias.ts'),
+        )
+        const program = project.getLanguageService().getProgram()!
         const compSourceFiles = program
           .getSourceFiles()
           .filter(sf => sf.fileName.endsWith('/Comp.mpx'))

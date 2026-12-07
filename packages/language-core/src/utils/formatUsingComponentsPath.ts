@@ -369,7 +369,11 @@ export function createUsingComponentsPathResolver(
     if (!path.isAbsolute(target)) return
     const ext = path.extname(target)
     if (['.mpx', '.js'].includes(ext)) return resolveFile(target)
-    return resolveFile(target + '.mpx') || resolveFile(target + '.js')
+    return (
+      resolveFile(target) ||
+      resolveFile(target + '.mpx') ||
+      resolveFile(target + '.js')
+    )
   }
 
   function resolveCandidates(request: string, directory: string): Result {

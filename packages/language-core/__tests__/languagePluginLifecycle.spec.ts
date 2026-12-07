@@ -2,12 +2,15 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { queryObjects } from 'node:v8'
+import * as CompilerDOM from '@vue/compiler-dom'
 import * as ts from 'typescript'
 import { createLanguage, isHoverEnabled } from '@volar/language-core'
 import { expect, it, vi } from 'vitest'
 import {
   MpxVirtualCode,
   createMpxLanguagePlugin,
+  createPlugins,
+  createUsingComponentsPathResolver,
   getDefaultCompilerOptions,
   tsCodegen,
 } from '../src'
@@ -714,7 +717,7 @@ module.exports = {
   }
 })
 
-it('keeps closed files dehydrated on service-script reads, preserves snapshot identity on hydration, and evicts via LRU', () => {
+it('keeps closed files dehydrated on service-script reads, preserves snapshot identity on hydration, and evicts via LRU', async () => {
   const openFiles = new Set<string>()
   const options = getDefaultCompilerOptions()
   options.__setupedGlobalTypes = true
@@ -756,17 +759,21 @@ it('keeps closed files dehydrated on service-script reads, preserves snapshot id
     expect(rootB.isHydrated).toBe(false)
     expect(rootC.isHydrated).toBe(false)
 
-    const initialSnapshotA = serviceA.code.snapshot
-    expect(initialSnapshotA.getText(0, initialSnapshotA.getLength())).toContain(
-      'msgA',
-    )
+    const hydrateInitialA = () => {
+      const initialSnapshotA = serviceA.code.snapshot
+      expect(
+        initialSnapshotA.getText(0, initialSnapshotA.getLength()),
+      ).toContain('msgA')
 
-    const mapA = language.maps.get(serviceA.code, scriptA)
-    expect(rootA.isHydrated).toBe(true)
-    expect(serviceA.code.snapshot).toBe(initialSnapshotA)
-    expect(
-      [...mapA.toGeneratedLocation(srcA.indexOf('msgA'))].length,
-    ).toBeGreaterThan(0)
+      const mapA = language.maps.get(serviceA.code, scriptA)
+      expect(rootA.isHydrated).toBe(true)
+      expect(serviceA.code.snapshot).toBe(initialSnapshotA)
+      expect(
+        [...mapA.toGeneratedLocation(srcA.indexOf('msgA'))].length,
+      ).toBeGreaterThan(0)
+      return new WeakRef(mapA)
+    }
+    const mapARef = hydrateInitialA()
 
     plugin.trimHydratedVirtualCodes()
     expect(rootA.isHydrated).toBe(true)
@@ -775,9 +782,16 @@ it('keeps closed files dehydrated on service-script reads, preserves snapshot id
     plugin.trimHydratedVirtualCodes()
     expect(rootA.isHydrated).toBe(false)
     expect(rootB.isHydrated).toBe(true)
+    await new Promise(resolve => setTimeout(resolve, 10))
+    queryObjects(MpxVirtualCode, { format: 'count' })
+    expect(mapARef.deref()).toBeUndefined()
 
     openFiles.add('/a.mpx')
-    void serviceA.code.mappings
+    const rebuiltMapA = language.maps.get(serviceA.code, scriptA)
+    expect(rootA.isHydrated).toBe(true)
+    expect(
+      [...rebuiltMapA.toGeneratedLocation(srcA.indexOf('msgA'))].length,
+    ).toBeGreaterThan(0)
     language.maps.get(serviceC.code, scriptC)
     plugin.trimHydratedVirtualCodes()
     expect(rootA.isHydrated).toBe(true)
@@ -806,6 +820,7 @@ it('refreshes Volar SourceMap when app.mpx registration toggles on a dehydrated 
   const appFile = path.join(dir, 'app.mpx')
   const panelFile = path.join(dir, 'panel.mpx')
   const pageFile = path.join(dir, 'pages/index.mpx')
+  const otherPageFile = path.join(dir, 'pages/other.mpx')
   fs.mkdirSync(path.join(dir, 'pages'), { recursive: true })
 
   const appMulti = `<script name="json">
@@ -826,15 +841,18 @@ module.exports = {
     '<template><view /></template><script setup lang="ts">defineProps<{ title: string }>()</script>'
   const pageSrc =
     '<template><app-panel title="hi" /></template><script setup lang="ts"></script><script type="application/json">{}</script>'
+  const otherPageSrc = '<template><view /></template>'
 
   fs.writeFileSync(appFile, appMulti)
   fs.writeFileSync(panelFile, panelSrc)
   fs.writeFileSync(pageFile, pageSrc)
+  fs.writeFileSync(otherPageFile, otherPageSrc)
 
   const files = new Map<string, ts.IScriptSnapshot>([
     [appFile, ts.ScriptSnapshot.fromString(appMulti)],
     [panelFile, ts.ScriptSnapshot.fromString(panelSrc)],
     [pageFile, ts.ScriptSnapshot.fromString(pageSrc)],
+    [otherPageFile, ts.ScriptSnapshot.fromString(otherPageSrc)],
   ])
   const options = getDefaultCompilerOptions()
   options.__setupedGlobalTypes = true
@@ -845,7 +863,11 @@ module.exports = {
     (name: string) => name,
     undefined,
     true,
-    { serviceScriptOnly: true, isFileOpen: () => false },
+    {
+      serviceScriptOnly: true,
+      isFileOpen: () => false,
+      maxHydratedClosedFiles: 1,
+    },
   )
   const language = createLanguage([plugin], new Map(), id => {
     const snap = files.get(id)
@@ -882,6 +904,13 @@ module.exports = {
     expect((page2.generated!.root as MpxVirtualCode).isHydrated).toBe(true)
     expect(second.hoverEnabled).toBe(true)
 
+    // Evict the hydrated page through capacity 1 before toggling app.mpx again.
+    const otherPage = language.scripts.get(otherPageFile)!
+    const otherEmbedded = otherPage.generated!.embeddedCodes.get('script_ts')!
+    language.maps.get(otherEmbedded, otherPage)
+    plugin.trimHydratedVirtualCodes()
+    expect((page2.generated!.root as MpxVirtualCode).isHydrated).toBe(false)
+
     const multiSnap2 = ts.ScriptSnapshot.fromString(appMulti)
     files.set(appFile, multiSnap2)
     language.scripts.set(appFile, multiSnap2)
@@ -892,6 +921,99 @@ module.exports = {
     expect(third.hoverEnabled).toBe(false)
   } finally {
     plugin.dispose()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('retains setApplication assignment in lazy mode when resolveApplication is omitted', () => {
+  const options = getDefaultCompilerOptions()
+  options.__setupedGlobalTypes = true
+  const plugins = createPlugins({
+    modules: { '@vue/compiler-dom': CompilerDOM, typescript: ts },
+    compilerOptions: {},
+    mpxCompilerOptions: options,
+    serviceScriptOnly: true,
+  })
+  const appCode = new MpxVirtualCode(
+    '/app.mpx',
+    'mpx',
+    ts.ScriptSnapshot.fromString(
+      '<script type="application/json">{"usingComponents":{"app-panel":"./panel.mpx"}}</script>',
+    ),
+    options,
+    plugins,
+    ts,
+  )
+  const pageCode = new MpxVirtualCode(
+    '/page.mpx',
+    'mpx',
+    ts.ScriptSnapshot.fromString(
+      '<template><app-panel /></template><script setup lang="ts"></script><script type="application/json">{}</script>',
+    ),
+    options,
+    plugins,
+    ts,
+    { lazyServiceScript: true },
+  )
+  try {
+    pageCode.setApplication({
+      fileName: '/app.mpx',
+      json: appCode.sfc.json!,
+    })
+    const shell = pageCode.embeddedCodes[0]!
+    expect(shell.snapshot.getText(0, shell.snapshot.getLength())).toContain(
+      '/panel.mpx',
+    )
+    expect(pageCode.isHydrated).toBe(false)
+
+    void shell.mappings
+    expect(pageCode.isHydrated).toBe(true)
+    pageCode.dehydrate()
+    expect(pageCode.isHydrated).toBe(false)
+
+    void shell.mappings
+    expect(pageCode.isHydrated).toBe(true)
+    expect(pageCode.sfc.application?.fileName).toBe('/app.mpx')
+    expect(shell.snapshot.getText(0, shell.snapshot.getLength())).toContain(
+      '/panel.mpx',
+    )
+  } finally {
+    appCode.dispose()
+    pageCode.dispose()
+  }
+})
+
+it('checks exact target before appending extensions and matches leading-wildcard tsconfig paths on absolute requests', () => {
+  const dir = fs
+    .realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mpx-resolve-exact-')))
+    .replace(/\\/g, '/')
+  const exactFile = path.posix.join(dir, 'exact')
+  const exactMpxFile = path.posix.join(dir, 'exact.mpx')
+  const compMpxFile = path.posix.join(dir, 'comp.mpx')
+  const overrideBtnFile = path.posix.join(dir, 'overrides/Btn.mpx')
+  const importerFile = path.posix.join(dir, 'page.mpx')
+  fs.mkdirSync(path.posix.join(dir, 'overrides'), { recursive: true })
+  fs.writeFileSync(exactFile, '// exact file')
+  fs.writeFileSync(exactMpxFile, '<template />')
+  fs.writeFileSync(compMpxFile, '<template />')
+  fs.writeFileSync(overrideBtnFile, '<template />')
+  fs.writeFileSync(importerFile, '<template />')
+
+  const resolver = createUsingComponentsPathResolver({
+    configFilePath: path.posix.join(dir, 'tsconfig.json'),
+    baseUrl: dir,
+    paths: {
+      '*.mpx': ['./overrides/Btn.mpx'],
+    },
+  })
+  try {
+    expect(resolver(exactFile, importerFile)?.result).toBe(exactFile)
+    expect(resolver(path.posix.join(dir, 'comp'), importerFile)?.result).toBe(
+      compMpxFile,
+    )
+    expect(resolver('./Btn.mpx', importerFile)?.result).toBe(overrideBtnFile)
+  } finally {
+    resolver.dispose()
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })

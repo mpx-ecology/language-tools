@@ -47,7 +47,9 @@ export function createTsConfigPathResolver(
   const paths = compilerConfig.paths ?? {}
   const hasAbsoluteOrWildcardRootPattern = Object.keys(paths).some(
     pattern =>
-      pattern === '*' || pattern.startsWith('/') || /^[A-Za-z]:/.test(pattern),
+      pattern.startsWith('*') ||
+      pattern.startsWith('/') ||
+      /^[A-Za-z]:/.test(pattern),
   )
   const matcher = createMatchPath(
     compilerConfig.baseUrl ?? pathsBasePath ?? configDirectory,

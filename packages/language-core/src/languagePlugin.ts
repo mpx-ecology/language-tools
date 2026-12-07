@@ -70,6 +70,7 @@ export function createMpxLanguagePlugin<T>(
     serviceScriptOnly?: boolean
     isFileOpen?: (fileName: string) => boolean
     maxHydratedClosedFiles?: number
+    shouldDetachHostSnapshot?: () => boolean
   },
 ): LanguagePlugin<T, MpxVirtualCode> & {
   getExternalFilesVersion(
@@ -189,6 +190,7 @@ export function createMpxLanguagePlugin<T>(
         shouldKeepHydrated,
         resolveApplication: resolveApplicationForFile,
         onHydrate,
+        shouldDetachHostSnapshot: options?.shouldDetachHostSnapshot,
       }
     : undefined
 
