@@ -83,9 +83,11 @@ function watchDependency(
   invalidate: () => void,
 ) {
   const closes: (() => void)[] = []
-  const version = pathVersion(fileName)
+  const initialStat = readStat(fileName)
+  const version = readVersion(initialStat)
+  const ownIsDir = initialStat?.isDirectory() ?? false
   let watchOwnDirectory = false
-  if (!content) {
+  if (!content && ownIsDir) {
     // Watch child additions and removals, and the directory's own replacement.
     const close = subscribe(fileName, event => {
       if (event === 'rename' || pathVersion(fileName) !== version) invalidate()
@@ -116,10 +118,7 @@ function watchDependency(
     directory = path.dirname(child)
   }
 
-  if (
-    !watchParent ||
-    (!content && !watchOwnDirectory && isDirectory(fileName))
-  ) {
+  if (!watchParent || (!content && !watchOwnDirectory && ownIsDir)) {
     fs.watchFile(fileName, { persistent: false, interval: 1000 }, invalidate)
     closes.push(() => fs.unwatchFile(fileName, invalidate))
   }
@@ -135,20 +134,22 @@ function watchDependency(
   }
 }
 
-function isDirectory(fileName: string) {
+function readStat(fileName: string) {
   try {
-    return fs.statSync(fileName, { throwIfNoEntry: false })?.isDirectory()
+    return fs.statSync(fileName, { throwIfNoEntry: false })
   } catch {
-    return false
+    return undefined
   }
 }
 
+function readVersion(stat: fs.Stats | undefined) {
+  return stat ? `${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}` : ''
+}
+
+function isDirectory(fileName: string) {
+  return readStat(fileName)?.isDirectory() ?? false
+}
+
 function pathVersion(fileName: string) {
-  try {
-    const stat = fs.statSync(fileName, { throwIfNoEntry: false })
-    if (stat) return `${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`
-  } catch {
-    // The dependency can become inaccessible before its watcher is notified.
-  }
-  return ''
+  return readVersion(readStat(fileName))
 }

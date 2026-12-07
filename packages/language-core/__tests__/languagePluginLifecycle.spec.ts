@@ -713,3 +713,185 @@ module.exports = {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+it('keeps closed files dehydrated on service-script reads, preserves snapshot identity on hydration, and evicts via LRU', () => {
+  const openFiles = new Set<string>()
+  const options = getDefaultCompilerOptions()
+  options.__setupedGlobalTypes = true
+  const plugin = createMpxLanguagePlugin(
+    ts,
+    {},
+    options,
+    (fileName: string) => fileName,
+    undefined,
+    true,
+    {
+      serviceScriptOnly: true,
+      isFileOpen: fileName => openFiles.has(fileName),
+      maxHydratedClosedFiles: 1,
+    },
+  )
+  const language = createLanguage([plugin], new Map(), () => {})
+  try {
+    const srcA =
+      '<template><view>{{ msgA }}</view></template><script setup lang="ts">const msgA = "a"</script>'
+    const snapA = ts.ScriptSnapshot.fromString(srcA)
+    const snapB = ts.ScriptSnapshot.fromString(
+      '<template><view>{{ msgB }}</view></template><script setup lang="ts">const msgB = "b"</script>',
+    )
+    const snapC = ts.ScriptSnapshot.fromString(
+      '<template><view>{{ msgC }}</view></template><script setup lang="ts">const msgC = "c"</script>',
+    )
+    const scriptA = language.scripts.set('/a.mpx', snapA, 'mpx')!
+    const scriptB = language.scripts.set('/b.mpx', snapB, 'mpx')!
+    const scriptC = language.scripts.set('/c.mpx', snapC, 'mpx')!
+    const rootA = scriptA.generated!.root as MpxVirtualCode
+    const rootB = scriptB.generated!.root as MpxVirtualCode
+    const rootC = scriptC.generated!.root as MpxVirtualCode
+
+    const serviceA = plugin.typescript!.getServiceScript(rootA)!
+    const serviceB = plugin.typescript!.getServiceScript(rootB)!
+    const serviceC = plugin.typescript!.getServiceScript(rootC)!
+    expect(rootA.isHydrated).toBe(false)
+    expect(rootB.isHydrated).toBe(false)
+    expect(rootC.isHydrated).toBe(false)
+
+    const initialSnapshotA = serviceA.code.snapshot
+    expect(initialSnapshotA.getText(0, initialSnapshotA.getLength())).toContain(
+      'msgA',
+    )
+
+    const mapA = language.maps.get(serviceA.code, scriptA)
+    expect(rootA.isHydrated).toBe(true)
+    expect(serviceA.code.snapshot).toBe(initialSnapshotA)
+    expect(
+      [...mapA.toGeneratedLocation(srcA.indexOf('msgA'))].length,
+    ).toBeGreaterThan(0)
+
+    plugin.trimHydratedVirtualCodes()
+    expect(rootA.isHydrated).toBe(true)
+
+    language.maps.get(serviceB.code, scriptB)
+    plugin.trimHydratedVirtualCodes()
+    expect(rootA.isHydrated).toBe(false)
+    expect(rootB.isHydrated).toBe(true)
+
+    openFiles.add('/a.mpx')
+    void serviceA.code.mappings
+    language.maps.get(serviceC.code, scriptC)
+    plugin.trimHydratedVirtualCodes()
+    expect(rootA.isHydrated).toBe(true)
+    expect(rootB.isHydrated).toBe(false)
+    expect(rootC.isHydrated).toBe(true)
+
+    openFiles.delete('/a.mpx')
+    plugin.trimHydratedVirtualCodes()
+    expect(rootC.isHydrated).toBe(false)
+    expect(rootA.isHydrated).toBe(true)
+
+    void serviceB.code.mappings
+    plugin.trimHydratedVirtualCodes()
+    expect(rootA.isHydrated).toBe(false)
+    expect(rootC.isHydrated).toBe(false)
+    expect(rootB.isHydrated).toBe(true)
+  } finally {
+    plugin.dispose()
+  }
+})
+
+it('refreshes Volar SourceMap when app.mpx registration toggles on a dehydrated consumer page', () => {
+  const dir = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'mpx-app-dehydrated-refresh-'),
+  )
+  const appFile = path.join(dir, 'app.mpx')
+  const panelFile = path.join(dir, 'panel.mpx')
+  const pageFile = path.join(dir, 'pages/index.mpx')
+  fs.mkdirSync(path.join(dir, 'pages'), { recursive: true })
+
+  const appMulti = `<script name="json">
+module.exports = {
+  usingComponents: __mpx_mode__ === 'wx'
+    ? { 'app-panel': './panel.mpx?env=a' }
+    : { 'app-panel': './panel.mpx?env=b' }
+}
+</script>`
+  const appSingle = `<script name="json">
+module.exports = {
+  usingComponents: {
+    'app-panel': './panel.mpx'
+  }
+}
+</script>`
+  const panelSrc =
+    '<template><view /></template><script setup lang="ts">defineProps<{ title: string }>()</script>'
+  const pageSrc =
+    '<template><app-panel title="hi" /></template><script setup lang="ts"></script><script type="application/json">{}</script>'
+
+  fs.writeFileSync(appFile, appMulti)
+  fs.writeFileSync(panelFile, panelSrc)
+  fs.writeFileSync(pageFile, pageSrc)
+
+  const files = new Map<string, ts.IScriptSnapshot>([
+    [appFile, ts.ScriptSnapshot.fromString(appMulti)],
+    [panelFile, ts.ScriptSnapshot.fromString(panelSrc)],
+    [pageFile, ts.ScriptSnapshot.fromString(pageSrc)],
+  ])
+  const options = getDefaultCompilerOptions()
+  options.__setupedGlobalTypes = true
+  const plugin = createMpxLanguagePlugin(
+    ts,
+    { configFilePath: path.join(dir, 'tsconfig.json') },
+    options,
+    (name: string) => name,
+    undefined,
+    true,
+    { serviceScriptOnly: true, isFileOpen: () => false },
+  )
+  const language = createLanguage([plugin], new Map(), id => {
+    const snap = files.get(id)
+    if (snap) language.scripts.set(id, snap)
+  })
+  const titleOffset = pageSrc.indexOf('title')
+  const hasTitleHover = (
+    script: NonNullable<ReturnType<typeof language.scripts.get>>,
+  ) => {
+    const embedded = script.generated!.embeddedCodes.get('script_ts')!
+    const map = language.maps.get(embedded, script)
+    return {
+      embedded,
+      hoverEnabled: [...map.toGeneratedLocation(titleOffset)].some(([, m]) =>
+        isHoverEnabled(m.data),
+      ),
+    }
+  }
+
+  try {
+    const page1 = language.scripts.get(pageFile)!
+    const root = page1.generated!.root as MpxVirtualCode
+    plugin.typescript!.getServiceScript(root)
+    expect(root.isHydrated).toBe(false)
+
+    const singleSnap = ts.ScriptSnapshot.fromString(appSingle)
+    files.set(appFile, singleSnap)
+    language.scripts.set(appFile, singleSnap)
+    page1.isAssociationDirty = true
+
+    const page2 = language.scripts.get(pageFile)!
+    expect((page2.generated!.root as MpxVirtualCode).isHydrated).toBe(false)
+    const second = hasTitleHover(page2)
+    expect((page2.generated!.root as MpxVirtualCode).isHydrated).toBe(true)
+    expect(second.hoverEnabled).toBe(true)
+
+    const multiSnap2 = ts.ScriptSnapshot.fromString(appMulti)
+    files.set(appFile, multiSnap2)
+    language.scripts.set(appFile, multiSnap2)
+    page2.isAssociationDirty = true
+
+    const page3 = language.scripts.get(pageFile)!
+    const third = hasTitleHover(page3)
+    expect(third.hoverEnabled).toBe(false)
+  } finally {
+    plugin.dispose()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -26,6 +26,7 @@ export function computedEmbeddedCodes(
   fileName: string,
   sfc: Sfc,
   getSnapshot?: () => ts.IScriptSnapshot,
+  shouldBuildMappings?: () => boolean,
 ) {
   const getNameToBlockMap = computed(() => {
     const blocks: Record<string, SfcBlock> = {}
@@ -57,6 +58,7 @@ export function computedEmbeddedCodes(
       sfc,
       name => getNameToBlockMap()[name],
       getSnapshot,
+      shouldBuildMappings,
     ),
   )
   const getFlatResult = computed(() => getPluginsResult.map(r => r()).flat())
@@ -144,6 +146,7 @@ function computedPluginEmbeddedCodes(
   sfc: Sfc,
   getBlockByName: (name: string) => SfcBlock | undefined,
   getSnapshot?: () => ts.IScriptSnapshot,
+  shouldBuildMappings?: () => boolean,
 ) {
   const getUntrackedSnapshot = () => {
     if (!getSnapshot) return undefined
@@ -214,6 +217,16 @@ function computedPluginEmbeddedCodes(
                   ? new WeakSet([sourceSnapshot])
                   : undefined
                 snapshot = prevSnapshot
+              }
+              if (shouldBuildMappings && !shouldBuildMappings()) {
+                return {
+                  id: code.id,
+                  parentCodeId: code.parentCodeId,
+                  lang: code.lang,
+                  linkedCodeMappings: [],
+                  snapshot,
+                  mappings: [],
+                }
               }
               const mappings = buildMappings(
                 code.content.map<Code>(segment => {
@@ -301,7 +314,7 @@ function computedPluginEmbeddedCodes(
 }
 
 // Standalone factory so snapshot closures never capture Sfc or MpxVirtualCode.
-function createEmbeddedSnapshot(newText: string): ts.IScriptSnapshot {
+export function createEmbeddedSnapshot(newText: string): ts.IScriptSnapshot {
   const changeRanges = new WeakMap<
     ts.IScriptSnapshot,
     ts.TextChangeRange | undefined

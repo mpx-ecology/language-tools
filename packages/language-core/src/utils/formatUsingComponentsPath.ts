@@ -169,12 +169,15 @@ export function createUsingComponentsPathResolver(
 
   function resolveFile(fileName: string) {
     const ext = path.extname(fileName)
+    const names =
+      discoverModes && ['.mpx', '.js'].includes(ext)
+        ? siblingNames(fileName)
+        : undefined
     if (discoverModes && ['.mpx', '.js'].includes(ext)) {
       const stem = fileName.slice(0, -ext.length)
       // Probe siblings at the same file hook used by Mpx. Only real platform
       // variants need another package/alias traversal; a generic fallback is
       // already represented by the first resolution.
-      const names = siblingNames(fileName)
       for (const candidateMode of componentFileModes) {
         const candidate = `${stem}.${candidateMode}${ext}`
         if (
@@ -186,7 +189,11 @@ export function createUsingComponentsPathResolver(
     }
     for (const candidate of platformFiles(fileName, mode)) {
       trackDependency(candidate)
-      if (stat(candidate)?.isFile()) return candidate
+      if (
+        (!names || names.has(foldName(path.basename(candidate)))) &&
+        stat(candidate)?.isFile()
+      )
+        return candidate
     }
   }
 
@@ -260,11 +267,14 @@ export function createUsingComponentsPathResolver(
     if (request.startsWith('./') || request.startsWith('../')) {
       request = path.resolve(directory, request)
     }
+    const isAbsoluteRequest = path.isAbsolute(request)
     // Bare packages can resolve differently from different directories. Keep
     // the same base-directory semantics as the package resolver.
     const baseDir = baseDirectory(importer)
-    const scope = resolutionScope(baseDir, request)
-    const lookupDir = scope?.directory ?? baseDir
+    const scope = isAbsoluteRequest
+      ? undefined
+      : resolutionScope(baseDir, request)
+    const lookupDir = isAbsoluteRequest ? '' : (scope?.directory ?? baseDir)
     const key = JSON.stringify([lookupDir, request])
     const previous = resolutions.get(key)
     let resolution: Resolution
@@ -355,6 +365,13 @@ export function createUsingComponentsPathResolver(
     }
   }
 
+  function resolveDirectAbsolute(target: string) {
+    if (!path.isAbsolute(target)) return
+    const ext = path.extname(target)
+    if (['.mpx', '.js'].includes(ext)) return resolveFile(target)
+    return resolveFile(target + '.mpx') || resolveFile(target + '.js')
+  }
+
   function resolveCandidates(request: string, directory: string): Result {
     const candidates = new Map<string, ComponentPathCandidate>()
     const explicitMode = fileMode(request)
@@ -364,7 +381,9 @@ export function createUsingComponentsPathResolver(
       mode = modes[index]
       discoverModes = index === 0 && !explicitMode
       const result =
-        resolveByTsConfig(request) || resolvePackage(request, directory)
+        resolveByTsConfig(request) ||
+        resolveDirectAbsolute(request) ||
+        resolvePackage(request, directory || baseDirectory(request))
       if (discoverModes) modes.push(...availableModes)
       if (!result) continue
       const realFilename = canonicalPath(result)

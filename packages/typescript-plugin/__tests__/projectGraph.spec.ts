@@ -68,3 +68,54 @@ it('reuses file contents and missing reads only during the current graph', () =>
   files.delete('package.json')
   expect(host.readFile('package.json')).toBeUndefined()
 })
+
+it('caches fileExists, directoryExists, and getDirectories within run() and resets on completion or error', () => {
+  const existingFiles = new Set(['src/a.mpx'])
+  const existingDirs = new Set(['src'])
+  const dirEntries = new Map<string, string[]>([['src', ['a.mpx']]])
+
+  const fileExists = vi.fn((name: string) => existingFiles.has(name))
+  const directoryExists = vi.fn((name: string) => existingDirs.has(name))
+  const getDirectories = vi.fn((name: string) => dirEntries.get(name) ?? [])
+
+  const host = { fileExists, directoryExists, getDirectories }
+  const run = createProjectGraphScope(host)
+
+  run(() => {
+    for (let i = 0; i < 5; i++) {
+      expect(host.fileExists('src/a.mpx')).toBe(true)
+      expect(host.fileExists('src/missing.mpx')).toBe(false)
+      expect(host.directoryExists('src')).toBe(true)
+      expect(host.directoryExists('missing-dir')).toBe(false)
+      expect(host.getDirectories('src')).toEqual(['a.mpx'])
+      expect(host.getDirectories('missing-dir')).toEqual([])
+    }
+    run(() => {
+      expect(host.fileExists('src/a.mpx')).toBe(true)
+      expect(host.directoryExists('src')).toBe(true)
+      expect(host.getDirectories('src')).toEqual(['a.mpx'])
+    })
+  })
+
+  expect(fileExists).toHaveBeenCalledTimes(2)
+  expect(directoryExists).toHaveBeenCalledTimes(2)
+  expect(getDirectories).toHaveBeenCalledTimes(2)
+
+  existingFiles.add('src/missing.mpx')
+  existingDirs.add('missing-dir')
+  dirEntries.set('src', ['a.mpx', 'nested'])
+
+  expect(host.fileExists('src/missing.mpx')).toBe(true)
+  expect(host.directoryExists('missing-dir')).toBe(true)
+  expect(host.getDirectories('src')).toEqual(['a.mpx', 'nested'])
+
+  expect(() =>
+    run(() => {
+      expect(host.fileExists('src/missing.mpx')).toBe(true)
+      throw new Error('aborted graph update')
+    }),
+  ).toThrow('aborted graph update')
+
+  existingFiles.delete('src/missing.mpx')
+  expect(host.fileExists('src/missing.mpx')).toBe(false)
+})
