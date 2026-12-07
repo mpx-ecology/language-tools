@@ -3,10 +3,10 @@ import { MpxCompilerOptions } from '../../types'
 // Capture raw options independently from Mpx's constrained inference so IDE
 // metadata remains available even when ComponentIns contains conflicting fields.
 const globalTypes = () => `
-  type __VLS_MpxPublicFields<T> = __VLS_RemoveIndexSignature<T>
-  type __VLS_MpxPublicOptions<RawO extends Record<string, any>> =
+  type __MPX_VLS_MpxPublicFields<T> = __VLS_RemoveIndexSignature<T>
+  type __MPX_VLS_MpxPublicOptions<RawO extends Record<string, any>> =
     __VLS_RemoveIndexSignature<__VLS_TemplateContext<RawO>>
-  function __VLS_CaptureOptions<
+  function __MPX_VLS_CaptureOptions<
     P extends Properties = {},
     Mi extends MixinsOption = [],
     RawO extends Record<string, any> = Record<string, any>,
@@ -17,13 +17,13 @@ const globalTypes = () => `
       setup?: SetupFunction<P, Mi, any>
     } & ThisType<__VLS_TemplateContext<RawO>>
   ): RawO
-  function __VLS_GetRawProperties<RawO extends Record<string, any>>(
+  function __MPX_VLS_GetRawProperties<RawO extends Record<string, any>>(
     opt: RawO
   ): __VLS_GetOptionField<RawO, 'properties'>
-  function __VLS_GetRawComponents<RawO extends Record<string, any>>(
+  function __MPX_VLS_GetRawComponents<RawO extends Record<string, any>>(
     opt: RawO
-  ): __VLS_KnownProperties<__VLS_GetOptionField<RawO, 'components'>>
-  function __VLS_GetTemplateContext<RawO extends Record<string, any>>(
+  ): __MPX_VLS_KnownProperties<__VLS_GetOptionField<RawO, 'components'>>
+  function __MPX_VLS_GetTemplateContext<RawO extends Record<string, any>>(
     opt: RawO
   ): __VLS_TemplateContext<RawO>
 
@@ -64,11 +64,11 @@ const globalTypes = () => `
 `
 
 const runtimePropTypes = () => `
-  type __VLS_GetPropsType<T> = Partial<__VLS_GetInstancePropsType<T>>
-  type __VLS_GetInstancePropsType<T> = {
-    readonly [K in keyof T]: __VLS_GetPropType<T[K]>
+  type __MPX_VLS_GetPropsType<T> = Partial<__MPX_VLS_GetInstancePropsType<T>>
+  type __MPX_VLS_GetInstancePropsType<T> = {
+    readonly [K in keyof T]: __MPX_VLS_GetPropType<T[K]>
   }
-  type __VLS_GetPropType<T> = T extends FullPropType<infer V>
+  type __MPX_VLS_GetPropType<T> = T extends FullPropType<infer V>
     ? V
     : T extends import('@mpxjs/core').PropType<infer V>
       ? V
@@ -86,15 +86,15 @@ const runtimePropTypes = () => `
 // Match Mpx's compiler macros instead of relying on ambient declarations: Vue
 // 2.7 declares the same global names with different runtime-prop/default rules.
 const scriptSetupMacroTypes = () => `
-  function __VLS_PropsBeforeSpread<Props, Spread>(
+  function __MPX_VLS_PropsBeforeSpread<Props, Spread>(
     props: Props,
     spread: Spread,
-  ): __VLS_IsAny<Spread> extends true ? {} : Props
-  type __VLS_MpxDefineProps = {
+  ): __MPX_VLS_IsAny<Spread> extends true ? {} : Props
+  type __MPX_VLS_MpxDefineProps = {
     <T extends Properties = {}>(props: T): Readonly<GetPropsType<T>>
     <T>(): Readonly<T>
   }
-  type __VLS_MpxWithDefaults = <Props, Defaults extends __VLS_MpxInferDefaults<Props>>(
+  type __MPX_VLS_MpxWithDefaults = <Props, Defaults extends __MPX_VLS_MpxInferDefaults<Props>>(
     props: Props,
     defaults: Defaults
   ) => Props & {
@@ -102,10 +102,10 @@ const scriptSetupMacroTypes = () => `
       ? Exclude<Props[K], undefined>
       : never
   }
-  type __VLS_MpxInferDefaults<T> = {
-    [K in keyof T]?: __VLS_MpxInferDefault<T, Exclude<T[K], undefined>>
+  type __MPX_VLS_MpxInferDefaults<T> = {
+    [K in keyof T]?: __MPX_VLS_MpxInferDefault<T, Exclude<T[K], undefined>>
   }
-  type __VLS_MpxInferDefault<P, T> = T extends
+  type __MPX_VLS_MpxInferDefault<P, T> = T extends
     | null
     | number
     | string
@@ -352,7 +352,7 @@ type __VLS_TemplateContext<RawO extends Record<string, any>> = __VLS_MergeInstan
       __VLS_AsInstanceSource<__VLS_GetOptionField<RawO, 'methods'>>
     >,
     __VLS_GetSetupReturnType<__VLS_GetOptionField<RawO, 'setup'>>,
-    __VLS_GetInstancePropsType<
+    __MPX_VLS_GetInstancePropsType<
       __VLS_OverrideInstanceFields<
         UnboxMixinsField<__VLS_GetOptionMixins<RawO>, 'properties'>,
         __VLS_AsInstanceSource<__VLS_GetOptionField<RawO, 'properties'>>

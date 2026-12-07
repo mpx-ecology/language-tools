@@ -22,7 +22,7 @@ export function* generateStyleModules(
       const { text, offset } = style.module!
       yield [text, 'main', offset, codeFeatures.withoutHighlight]
     }
-    yield `: Record<string, string> & __VLS_PrettifyGlobal<{}`
+    yield `: Record<string, string> & __MPX_VLS_PrettifyGlobal<{}`
     for (const className of style.classNames) {
       yield* generateClassProperty(
         i,

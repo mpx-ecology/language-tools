@@ -342,7 +342,7 @@ function* generateVar(
     return
   }
   if (isTemplateRef) {
-    yield [`__VLS_unref(`, undefined]
+    yield [`__MPX_VLS_unref(`, undefined]
     yield [
       code.slice(curVar.offset, curVar.offset + curVar.text.length),
       curVar.offset,
@@ -500,6 +500,7 @@ function shouldIdentifierSkipped(
         isLiteralWhitelisted(text) ||
         text === 'require' ||
         text.startsWith('__VLS_') ||
+        text.startsWith('__MPX_VLS_') ||
         destructuredPropNames?.has(text) ||
         templateGlobalDefs.includes(text)))
   )

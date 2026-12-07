@@ -104,7 +104,7 @@ function* generateSetupFunction(
     if (arg) {
       setupCodeModifies.push([
         [
-          `const __VLS_rawOptions = __VLS_CaptureOptions(`,
+          `const __VLS_rawOptions = __MPX_VLS_CaptureOptions(`,
           generateSfcBlockSection(scriptSetup, arg.start, arg.end, {
             ...codeFeatures.all,
             verification: false, // 避免重复报错
@@ -216,14 +216,14 @@ function* generateSetupFunction(
       setupCodeModifies.push(
         [[`(`], callExp.start, callExp.start],
         [
-          [` as __VLS_UseTemplateRef<`, ...templateRefType, `>)`],
+          [` as __MPX_VLS_UseTemplateRef<`, ...templateRefType, `>)`],
           callExp.end,
           callExp.end,
         ],
       )
     }
     if (arg) {
-      setupCodeModifies.push([[`__VLS_placeholder`], arg.start, arg.end])
+      setupCodeModifies.push([[`__MPX_VLS_placeholder`], arg.start, arg.end])
     }
   }
   setupCodeModifies = setupCodeModifies.sort((a, b) => a[1] - b[1])
@@ -309,7 +309,7 @@ function* generateTemplateProps(
   // An any spread may replace every preceding key, so discard that prefix.
   // The original macro call owns diagnostics, hover and completion in script.
   yield 'const __VLS_knownPropsOptions = {'
-  for (const _ of spreads) yield '...__VLS_PropsBeforeSpread({'
+  for (const _ of spreads) yield '...__MPX_VLS_PropsBeforeSpread({'
   let offset = argNode.getStart(ast) + 1
   for (const [index, spread] of spreads.entries()) {
     yield generateSfcBlockSection(
@@ -319,7 +319,7 @@ function* generateTemplateProps(
       codeFeatures.navigation,
     )
     const name = names[index]
-    yield `}, ${name}), ...(${name} as __VLS_PickNotAny<typeof ${name}, {}>)`
+    yield `}, ${name}), ...(${name} as __MPX_VLS_PickNotAny<typeof ${name}, {}>)`
     offset = spread.end
   }
   yield generateSfcBlockSection(
@@ -330,8 +330,10 @@ function* generateTemplateProps(
   )
   yield `}${endOfLine}`
 
-  const anySpread = names.map(name => `__VLS_IsAny<typeof ${name}>`).join(' | ')
-  yield `let __VLS_templateProps!: true extends (${anySpread}) ? __VLS_GetInstancePropsType<typeof __VLS_knownPropsOptions> : typeof __VLS_defineProps${endOfLine}`
+  const anySpread = names
+    .map(name => `__MPX_VLS_IsAny<typeof ${name}>`)
+    .join(' | ')
+  yield `let __VLS_templateProps!: true extends (${anySpread}) ? __MPX_VLS_GetInstancePropsType<typeof __VLS_knownPropsOptions> : typeof __VLS_defineProps${endOfLine}`
   return '__VLS_templateProps'
 }
 
@@ -365,8 +367,8 @@ function* generateSetupMacros(
     }
   }
   for (const [range, type] of [
-    [scriptSetupRanges.defineProps, '__VLS_MpxDefineProps'],
-    [scriptSetupRanges.withDefaults, '__VLS_MpxWithDefaults'],
+    [scriptSetupRanges.defineProps, '__MPX_VLS_MpxDefineProps'],
+    [scriptSetupRanges.withDefaults, '__MPX_VLS_MpxWithDefaults'],
   ] as const) {
     if (range) {
       const name = scriptSetup.content.slice(range.exp.start, range.exp.end)

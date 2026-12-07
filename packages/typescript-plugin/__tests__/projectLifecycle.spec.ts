@@ -365,6 +365,18 @@ void row
             ref => ref.file === env.filePath('vendor/bridge.mpx'),
           ),
         ).toBe(true)
+
+        // 6. Completions filter internal __MPX_VLS_* and __VLS_* helpers.
+        const completionRes = env.send<ts.server.protocol.CompletionInfo>(
+          'completionInfo',
+          {
+            file: env.filePath('src/page.mpx'),
+            ...env.lineCol(pageSource, 'const row: Row', 0),
+          },
+        )
+        expect(
+          completionRes.entries.some(entry => entry.name.includes('__VLS_')),
+        ).toBe(false)
       } finally {
         env.dispose()
       }

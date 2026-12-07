@@ -34,7 +34,7 @@ export function* generateSlotOutlet(
   })
 
   if (options.hasDefineSlots) {
-    yield `__VLS_asFunctionalSlot(`
+    yield `__MPX_VLS_asFunctionalSlot(`
     if (nameProp) {
       let codes: Generator<Code> | Code[]
       if (nameProp.type === CompilerDOM.NodeTypes.ATTRIBUTE && nameProp.value) {
@@ -135,7 +135,7 @@ export function* generateSlotOutlet(
       nameProp.exp?.type === CompilerDOM.NodeTypes.SIMPLE_EXPRESSION
     ) {
       const expVar = ctx.getInternalVariable()
-      yield `var ${expVar} = __VLS_tryAsConstant(`
+      yield `var ${expVar} = __MPX_VLS_tryAsConstant(`
       yield* generateInterpolation(
         options,
         ctx,
