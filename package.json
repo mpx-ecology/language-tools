@@ -10,6 +10,7 @@
     "test:watch": "vitest",
     "lint": "eslint --cache .",
     "format": "prettier --write --cache .",
+    "perf:bench": "node scripts/perf-benchmark.js",
     "clean": "rimraf -g .eslintcache \"**/*.tsbuildinfo\" && pnpm clean:out",
     "clean:out": "rimraf -g \"packages/*/out\" \"vscode/out\" \"vscode/dist\"",
     "version:patch": "pnpm build && lerna version patch --yes --force-publish",
