@@ -1,15 +1,31 @@
 import type * as ts from 'typescript'
 import type { Mapping, VirtualCode } from '@volar/language-core'
-import type { Code, MpxLanguagePluginReturn, Sfc, SfcBlock } from '../types'
-import { computed } from 'alien-signals'
+import type {
+  Code,
+  MpxCodeInformation,
+  MpxLanguagePluginReturn,
+  Sfc,
+  SfcBlock,
+} from '../types'
+import { computed, pauseTracking, resumeTracking } from 'alien-signals'
 import { toString } from 'muggle-string'
 import { buildMappings } from '../utils/buildMappings'
 import { MpxEmbeddedCode } from './embeddedFile'
+
+interface ResolvedEmbeddedCode {
+  id: string
+  parentCodeId: string | undefined
+  lang: string
+  linkedCodeMappings: Mapping[]
+  snapshot: ts.IScriptSnapshot
+  mappings: Mapping<MpxCodeInformation>[]
+}
 
 export function computedEmbeddedCodes(
   plugins: MpxLanguagePluginReturn[],
   fileName: string,
   sfc: Sfc,
+  getSnapshot?: () => ts.IScriptSnapshot,
 ) {
   const getNameToBlockMap = computed(() => {
     const blocks: Record<string, SfcBlock> = {}
@@ -40,6 +56,7 @@ export function computedEmbeddedCodes(
       fileName,
       sfc,
       name => getNameToBlockMap()[name],
+      getSnapshot,
     ),
   )
   const getFlatResult = computed(() => getPluginsResult.map(r => r()).flat())
@@ -56,7 +73,7 @@ export function computedEmbeddedCodes(
       }
     }
 
-    for (const { code } of remain) {
+    for (const code of remain) {
       console.error(
         'Unable to resolve embedded: ' + code.parentCodeId + ' -> ' + code.id,
       )
@@ -66,25 +83,32 @@ export function computedEmbeddedCodes(
 
     function consumeRemain() {
       for (let i = remain.length - 1; i >= 0; i--) {
-        const { code, snapshot, mappings } = remain[i]
-        if (!code.parentCodeId) {
+        const {
+          id,
+          parentCodeId,
+          lang,
+          linkedCodeMappings,
+          snapshot,
+          mappings,
+        } = remain[i]
+        if (!parentCodeId) {
           embeddedCodes.push({
-            id: code.id,
-            languageId: resolveCommonLanguageId(code.lang),
-            linkedCodeMappings: code.linkedCodeMappings,
+            id,
+            languageId: resolveCommonLanguageId(lang),
+            linkedCodeMappings,
             snapshot,
             mappings,
             embeddedCodes: [],
           })
           remain.splice(i, 1)
         } else {
-          const parent = findParentStructure(code.parentCodeId, embeddedCodes)
+          const parent = findParentStructure(parentCodeId, embeddedCodes)
           if (parent) {
             parent.embeddedCodes ??= []
             parent.embeddedCodes.push({
-              id: code.id,
-              languageId: resolveCommonLanguageId(code.lang),
-              linkedCodeMappings: code.linkedCodeMappings,
+              id,
+              languageId: resolveCommonLanguageId(lang),
+              linkedCodeMappings,
               snapshot,
               mappings,
               embeddedCodes: [],
@@ -119,11 +143,18 @@ function computedPluginEmbeddedCodes(
   fileName: string,
   sfc: Sfc,
   getBlockByName: (name: string) => SfcBlock | undefined,
+  getSnapshot?: () => ts.IScriptSnapshot,
 ) {
-  const computeds = new Map<
-    string,
-    () => { code: MpxEmbeddedCode; snapshot: ts.IScriptSnapshot }
-  >()
+  const getUntrackedSnapshot = () => {
+    if (!getSnapshot) return undefined
+    pauseTracking()
+    try {
+      return getSnapshot()
+    } finally {
+      resumeTracking()
+    }
+  }
+  const computeds = new Map<string, () => ResolvedEmbeddedCode>()
   const getComputedKey = (code: { id: string; lang: string }) =>
     code.id + '__' + code.lang
   const getCodes = computed(() => {
@@ -138,9 +169,13 @@ function computedPluginEmbeddedCodes(
         }
       }
       for (const codeInfo of embeddedCodeInfos) {
-        if (!computeds.has(getComputedKey(codeInfo))) {
+        const key = getComputedKey(codeInfo)
+        if (!computeds.has(key)) {
+          let prevText: string | undefined
+          let prevSnapshot: ts.IScriptSnapshot | undefined
+          let seenSourceSnapshots: WeakSet<ts.IScriptSnapshot> | undefined
           computeds.set(
-            getComputedKey(codeInfo),
+            key,
             computed(() => {
               const content: Code[] = []
               const code = new MpxEmbeddedCode(
@@ -159,34 +194,98 @@ function computedPluginEmbeddedCodes(
                 }
               }
               const newText = toString(code.content)
-              const changeRanges = new WeakMap<
-                ts.IScriptSnapshot,
-                ts.TextChangeRange | undefined
-              >()
-              const snapshot: ts.IScriptSnapshot = {
-                getText: (start, end) => newText.slice(start, end),
-                getLength: () => newText.length,
-                getChangeRange(oldSnapshot) {
-                  if (!changeRanges.has(oldSnapshot)) {
-                    changeRanges.set(oldSnapshot, undefined)
-                    const oldText = oldSnapshot.getText(
-                      0,
-                      oldSnapshot.getLength(),
-                    )
-                    const changeRange = fullDiffTextChangeRange(
-                      oldText,
-                      newText,
-                    )
-                    if (changeRange) {
-                      changeRanges.set(oldSnapshot, changeRange)
-                    }
-                  }
-                  return changeRanges.get(oldSnapshot)
-                },
+              const sourceSnapshot = getUntrackedSnapshot()
+              let snapshot: ts.IScriptSnapshot
+              if (
+                prevSnapshot &&
+                prevText === newText &&
+                sourceSnapshot &&
+                seenSourceSnapshots &&
+                !seenSourceSnapshots.has(sourceSnapshot)
+              ) {
+                // Only reuse across new source snapshots; external updates must
+                // invalidate Volar's (embedded, source) SourceMap cache key.
+                seenSourceSnapshots.add(sourceSnapshot)
+                snapshot = prevSnapshot
+              } else {
+                prevText = newText
+                prevSnapshot = createEmbeddedSnapshot(newText)
+                seenSourceSnapshots = sourceSnapshot
+                  ? new WeakSet([sourceSnapshot])
+                  : undefined
+                snapshot = prevSnapshot
               }
+              const mappings = buildMappings(
+                code.content.map<Code>(segment => {
+                  if (typeof segment === 'string') {
+                    return segment
+                  }
+                  const source = segment[1]
+                  if (source === undefined) {
+                    return segment
+                  }
+                  const block = getBlockByName(source)
+                  if (!block) {
+                    return segment
+                  }
+                  return [
+                    segment[0],
+                    undefined,
+                    segment[2] + block.startTagEnd,
+                    segment[3],
+                  ]
+                }),
+              )
+              const newMappings: typeof mappings = []
+              const tokenMappings = new Map<symbol, Mapping>()
+
+              for (let i = 0; i < mappings.length; i++) {
+                const mapping = mappings[i]
+                if (mapping.data.__combineOffset !== undefined) {
+                  const offsetMapping =
+                    mappings[i - mapping.data.__combineOffset]
+                  if (typeof offsetMapping === 'string' || !offsetMapping) {
+                    throw new Error(
+                      'Invalid offset mapping, mappings: ' +
+                        mappings.length +
+                        ', i: ' +
+                        i +
+                        ', offset: ' +
+                        mapping.data.__combineOffset,
+                    )
+                  }
+                  offsetMapping.sourceOffsets.push(...mapping.sourceOffsets)
+                  offsetMapping.generatedOffsets.push(
+                    ...mapping.generatedOffsets,
+                  )
+                  offsetMapping.lengths.push(...mapping.lengths)
+                  continue
+                }
+                if (mapping.data.__linkedToken !== undefined) {
+                  const token = mapping.data.__linkedToken
+                  if (tokenMappings.has(token)) {
+                    const prevMapping = tokenMappings.get(token)!
+                    code.linkedCodeMappings.push({
+                      sourceOffsets: [prevMapping.generatedOffsets[0]],
+                      generatedOffsets: [mapping.generatedOffsets[0]],
+                      lengths: [Number(token.description)],
+                      data: undefined,
+                    })
+                  } else {
+                    tokenMappings.set(token, mapping)
+                  }
+                  continue
+                }
+                newMappings.push(mapping)
+              }
+
               return {
-                code,
+                id: code.id,
+                parentCodeId: code.parentCodeId,
+                lang: code.lang,
+                linkedCodeMappings: code.linkedCodeMappings,
                 snapshot,
+                mappings: newMappings,
               }
             }),
           )
@@ -198,78 +297,30 @@ function computedPluginEmbeddedCodes(
     return [...computeds.values()]
   })
 
-  return computed(() => {
-    return getCodes().map(_file => {
-      const { code, snapshot } = _file()
-      const mappings = buildMappings(
-        code.content.map<Code>(segment => {
-          if (typeof segment === 'string') {
-            return segment
-          }
-          const source = segment[1]
-          if (source === undefined) {
-            return segment
-          }
-          const block = getBlockByName(source)
-          if (!block) {
-            // console.warn('Unable to find block: ' + source);
-            return segment
-          }
-          return [
-            segment[0],
-            undefined,
-            segment[2] + block.startTagEnd,
-            segment[3],
-          ]
-        }),
-      )
-      const newMappings: typeof mappings = []
-      const tokenMappings = new Map<symbol, Mapping>()
+  return computed(() => getCodes().map(_file => _file()))
+}
 
-      for (let i = 0; i < mappings.length; i++) {
-        const mapping = mappings[i]
-        if (mapping.data.__combineOffset !== undefined) {
-          const offsetMapping = mappings[i - mapping.data.__combineOffset]
-          if (typeof offsetMapping === 'string' || !offsetMapping) {
-            throw new Error(
-              'Invalid offset mapping, mappings: ' +
-                mappings.length +
-                ', i: ' +
-                i +
-                ', offset: ' +
-                mapping.data.__combineOffset,
-            )
-          }
-          offsetMapping.sourceOffsets.push(...mapping.sourceOffsets)
-          offsetMapping.generatedOffsets.push(...mapping.generatedOffsets)
-          offsetMapping.lengths.push(...mapping.lengths)
-          continue
+// Standalone factory so snapshot closures never capture Sfc or MpxVirtualCode.
+function createEmbeddedSnapshot(newText: string): ts.IScriptSnapshot {
+  const changeRanges = new WeakMap<
+    ts.IScriptSnapshot,
+    ts.TextChangeRange | undefined
+  >()
+  return {
+    getText: (start, end) => newText.slice(start, end),
+    getLength: () => newText.length,
+    getChangeRange(oldSnapshot) {
+      if (!changeRanges.has(oldSnapshot)) {
+        changeRanges.set(oldSnapshot, undefined)
+        const oldText = oldSnapshot.getText(0, oldSnapshot.getLength())
+        const changeRange = fullDiffTextChangeRange(oldText, newText)
+        if (changeRange) {
+          changeRanges.set(oldSnapshot, changeRange)
         }
-        if (mapping.data.__linkedToken !== undefined) {
-          const token = mapping.data.__linkedToken
-          if (tokenMappings.has(token)) {
-            const prevMapping = tokenMappings.get(token)!
-            code.linkedCodeMappings.push({
-              sourceOffsets: [prevMapping.generatedOffsets[0]],
-              generatedOffsets: [mapping.generatedOffsets[0]],
-              lengths: [Number(token.description)],
-              data: undefined,
-            })
-          } else {
-            tokenMappings.set(token, mapping)
-          }
-          continue
-        }
-        newMappings.push(mapping)
       }
-
-      return {
-        code,
-        snapshot,
-        mappings: newMappings,
-      }
-    })
-  })
+      return changeRanges.get(oldSnapshot)
+    },
+  }
 }
 
 function fullDiffTextChangeRange(

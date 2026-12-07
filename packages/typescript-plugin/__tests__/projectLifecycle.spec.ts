@@ -1,0 +1,455 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { queryObjects } from 'node:v8'
+import * as ts from 'typescript'
+import { describe, expect, it } from 'vitest'
+import { MpxVirtualCode } from '@mpxjs/language-core'
+import pluginFactory from '../src/index'
+
+const noop = () => {}
+const nullLogger: ts.server.Logger = {
+  close: noop,
+  hasLevel: () => false,
+  loggingEnabled: () => false,
+  perftrc: noop,
+  info: noop,
+  startGroup: noop,
+  endGroup: noop,
+  msg: noop,
+  getLogFileName: () => undefined,
+}
+
+const realMpxCoreDir = fs.realpathSync(
+  path.resolve(__dirname, '../../language-core/node_modules/@mpxjs/core'),
+)
+const realMiniTypesDir = fs.realpathSync(
+  path.resolve(
+    __dirname,
+    '../../language-core/node_modules/miniprogram-api-typings',
+  ),
+)
+
+function createTsServerSession(files: Record<string, string>) {
+  const root = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'mpx-tsserver-lifecycle-')),
+  )
+  const filePath = (relative: string) =>
+    path.join(root, relative).replace(/\\/g, '/')
+  for (const [relative, content] of Object.entries(files)) {
+    const target = filePath(relative)
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.writeFileSync(target, content)
+  }
+  const nodeModules = path.join(root, 'node_modules')
+  fs.mkdirSync(path.join(nodeModules, '@mpxjs'), { recursive: true })
+  fs.symlinkSync(
+    realMpxCoreDir,
+    path.join(nodeModules, '@mpxjs', 'core'),
+    'dir',
+  )
+  fs.symlinkSync(
+    realMiniTypesDir,
+    path.join(nodeModules, 'miniprogram-api-typings'),
+    'dir',
+  )
+
+  const serverHost: ts.server.ServerHost = {
+    ...ts.sys,
+    args: [],
+    newLine: '\n',
+    useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames,
+    write: noop,
+    writeOutputIsTTY: () => false,
+    setTimeout,
+    clearTimeout,
+    setImmediate,
+    clearImmediate,
+    watchFile: () => ({ close: noop }),
+    watchDirectory: () => ({ close: noop }),
+    require: (_initialPath, moduleName) =>
+      moduleName === 'mpx-typescript-plugin-pack'
+        ? { module: pluginFactory, error: undefined }
+        : {
+            module: undefined,
+            error: new Error(`Unexpected plugin request: ${moduleName}`),
+          },
+  }
+  const session = new ts.server.Session({
+    host: serverHost,
+    cancellationToken: ts.server.nullCancellationToken,
+    useSingleInferredProject: false,
+    useInferredProjectPerProjectRoot: false,
+    typingsInstaller: ts.server.nullTypingsInstaller,
+    byteLength: Buffer.byteLength,
+    hrtime: (): [number, number] => [0, 0],
+    logger: nullLogger,
+    canUseEvents: false,
+    globalPlugins: ['mpx-typescript-plugin-pack'],
+    pluginProbeLocations: [root],
+    allowLocalPluginLoads: true,
+  })
+  let seq = 0
+  const send = <R = unknown>(command: string, args: unknown): R => {
+    const res = session.executeCommand({
+      seq: ++seq,
+      type: 'request',
+      command,
+      arguments: args,
+    })
+    return res.response as R
+  }
+  const lineCol = (content: string, needle: string, offset = 1) => {
+    const index = content.indexOf(needle)
+    if (index < 0) throw new Error(`Missing needle: ${needle}`)
+    const prefix = content.slice(0, index + offset)
+    const lines = prefix.split('\n')
+    return {
+      line: lines.length,
+      offset: lines[lines.length - 1].length + 1,
+    }
+  }
+  const open = (relative: string) =>
+    send('open', {
+      file: filePath(relative),
+      fileContent: fs.readFileSync(filePath(relative), 'utf8'),
+      projectRootPath: root,
+    })
+  const close = (relative: string) =>
+    send('close', {
+      file: filePath(relative),
+    })
+  const getProject = (relative: string) =>
+    (
+      session as unknown as {
+        projectService: ts.server.ProjectService
+      }
+    ).projectService.getDefaultProjectForFile(
+      filePath(relative) as ts.server.NormalizedPath,
+      true,
+    )!
+  return {
+    root,
+    filePath,
+    send,
+    lineCol,
+    open,
+    close,
+    getProject,
+    dispose() {
+      const { projectService } = session as unknown as {
+        projectService: ts.server.ProjectService
+      }
+      for (const project of [
+        ...projectService.configuredProjects.values(),
+        ...projectService.inferredProjects,
+        ...projectService.externalProjects,
+      ]) {
+        project.close()
+      }
+      session.executeCommand({
+        seq: ++seq,
+        type: 'request',
+        command: 'exit',
+      })
+      fs.rmSync(root, { recursive: true, force: true })
+    },
+  }
+}
+
+function applyFileCodeEdits(
+  content: string,
+  edits: ts.server.protocol.FileCodeEdits[],
+) {
+  const lineStarts = [0]
+  for (let i = 0; i < content.length; i++) {
+    if (content[i] === '\n') lineStarts.push(i + 1)
+  }
+  const toOffset = (loc: ts.server.protocol.Location) =>
+    lineStarts[loc.line - 1] + (loc.offset - 1)
+  const changes = edits
+    .flatMap(edit => edit.textChanges)
+    .map(change => ({
+      start: toOffset(change.start),
+      end: toOffset(change.end),
+      newText: change.newText,
+    }))
+    .sort((a, b) => b.start - a.start || b.end - a.end)
+  let next = content
+  for (const change of changes) {
+    next = next.slice(0, change.start) + change.newText + next.slice(change.end)
+  }
+  return next
+}
+
+const baseTsconfig = JSON.stringify({
+  compilerOptions: {
+    target: 'ES2022',
+    module: 'Node16',
+    moduleResolution: 'Node16',
+    strict: true,
+    allowJs: true,
+    checkJs: true,
+    noEmit: true,
+    skipLibCheck: true,
+  },
+  mpxCompilerOptions: {
+    strictTemplates: true,
+  },
+  include: ['src/**/*'],
+})
+
+describe('typescript-plugin lossless semantics and project close lifecycle', () => {
+  it('preserves full cross-file diagnostics, ref contracts, renames, organizeImports, and transitive refs with closed .mpx files', async () => {
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(queryObjects(MpxVirtualCode, { format: 'count' })).toBe(0)
+
+    const sharedSource = `export interface Row {
+  rowName: string
+}\n`
+    const leafSource = `<script setup lang="ts">
+function reload(page: number) {
+  return page + 1
+}
+defineExpose({ reload })
+</script>
+<script type="application/json">{"component":true}</script>`
+    const relaySource = `<template>
+  <leaf wx:ref="leaf" />
+</template>
+<script setup lang="ts">
+const { refs } = useContext()
+function getLeaf() {
+  return refs.leaf
+}
+defineExpose({ getLeaf })
+</script>
+<script type="application/json">{"component":true,"usingComponents":{"leaf":"./leaf.mpx"}}</script>`
+    const childSource = `<template>
+  <view>{{ count }}</view>
+</template>
+<script setup lang="ts">
+defineProps<{ count: number }>()
+</script>
+<script type="application/json">{"component":true}</script>`
+    const closedConsumerSource = `<template>
+  <view>{{ row.rowName }}</view>
+  <child count="{{ 123 }}" />
+</template>
+<script setup lang="ts">
+import type { Row } from './shared'
+import Child from './child.mpx'
+const unusedImport = Child
+void unusedImport
+defineProps<{ row: Row }>()
+</script>
+<script type="application/json">{"component":true,"usingComponents":{"child":"./child.mpx"}}</script>`
+    const closedUnusedSource = `<template>
+  <Child count="{{ 1 }}" />
+</template>
+<script setup lang="ts">
+import Child from './child.mpx'
+import { Row } from './shared'
+</script>
+<script type="application/json">{"component":true}</script>`
+    const vendorTargetSource = `<template><view /></template>
+<script setup lang="ts">defineExpose({})</script>
+<script type="application/json">{"component":true}</script>`
+    const vendorBridgeSource = `<template><target /></template>
+<script setup lang="ts">defineExpose({})</script>
+<script type="application/json">{"component":true,"usingComponents":{"target":"./target.mpx"}}</script>`
+    const pageSource = `<template>
+  <relay wx:ref="relay" />
+  <child count="wrong" />
+</template>
+<script setup lang="ts">
+import type { Row } from './shared'
+const { refs } = useContext()
+refs.relay?.getLeaf()?.reload('bad')
+const row: Row = { rowName: 'ok' }
+void row
+</script>
+<script type="application/json">
+{
+  "usingComponents": {
+    "relay": "./relay.mpx",
+    "child": "./child.mpx",
+    "bridge": "../vendor/bridge.mpx"
+  }
+}
+</script>`
+
+    const run = () => {
+      const env = createTsServerSession({
+        'tsconfig.json': baseTsconfig,
+        'src/shared.ts': sharedSource,
+        'src/leaf.mpx': leafSource,
+        'src/relay.mpx': relaySource,
+        'src/child.mpx': childSource,
+        'src/closed-consumer.mpx': closedConsumerSource,
+        'src/closed-organize.mpx': closedUnusedSource,
+        'src/page.mpx': pageSource,
+        'vendor/bridge.mpx': vendorBridgeSource,
+        'vendor/target.mpx': vendorTargetSource,
+      })
+      try {
+        // Open only page.mpx; all other .mpx and shared.ts stay closed.
+        env.open('src/page.mpx')
+
+        // 1. Open page gets full prop error (TS2322) AND precise exposed ref call error (TS2345).
+        const pageDiags = env.send<ts.server.protocol.Diagnostic[]>(
+          'semanticDiagnosticsSync',
+          { file: env.filePath('src/page.mpx') },
+        )
+        expect(pageDiags.some(d => d.code === 2322)).toBe(true)
+        expect(pageDiags.some(d => d.code === 2345)).toBe(true)
+
+        // 2. Rename Row.rowName from closed shared.ts includes closed-consumer.mpx template usage.
+        const renameRowRes = env.send<ts.server.protocol.RenameResponseBody>(
+          'rename',
+          {
+            file: env.filePath('src/shared.ts'),
+            ...env.lineCol(sharedSource, 'rowName', 1),
+          },
+        )
+        expect(renameRowRes.info.canRename).toBe(true)
+        expect(
+          renameRowRes.locs.some(
+            loc => loc.file === env.filePath('src/closed-consumer.mpx'),
+          ),
+        ).toBe(true)
+
+        // 3. Rename child's prop `count` includes closed-consumer.mpx template attribute usage.
+        const renameCountRes = env.send<ts.server.protocol.RenameResponseBody>(
+          'rename',
+          {
+            file: env.filePath('src/child.mpx'),
+            ...env.lineCol(childSource, 'count: number', 1),
+          },
+        )
+        expect(renameCountRes.info.canRename).toBe(true)
+        expect(
+          renameCountRes.locs.some(
+            loc => loc.file === env.filePath('src/closed-consumer.mpx'),
+          ),
+        ).toBe(true)
+
+        // 4. OrganizeImports on closed SFC keeps template-used Child import while removing unused Row import.
+        const organizeEdits = env.send<ts.server.protocol.FileCodeEdits[]>(
+          'organizeImports',
+          {
+            scope: {
+              type: 'file',
+              args: { file: env.filePath('src/closed-organize.mpx') },
+            },
+          },
+        )
+        const organizedText = applyFileCodeEdits(
+          closedUnusedSource,
+          organizeEdits,
+        )
+        expect(organizeEdits.length).toBeGreaterThan(0)
+        expect(organizedText).toContain("import Child from './child.mpx'")
+        expect(organizedText).not.toContain('Row')
+
+        // 5. Transitive JSON references outside include (vendor/bridge.mpx -> vendor/target.mpx) are present.
+        const targetRefs = env.send<{
+          refs: ts.server.protocol.FileSpanWithContext[]
+        }>('fileReferences', { file: env.filePath('vendor/target.mpx') })
+        expect(
+          targetRefs.refs.some(
+            ref => ref.file === env.filePath('vendor/bridge.mpx'),
+          ),
+        ).toBe(true)
+      } finally {
+        env.dispose()
+      }
+    }
+    run()
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(queryObjects(MpxVirtualCode, { format: 'count' })).toBe(0)
+  })
+
+  it('releases closed projects and session handler closures when switching projects in one ts.server.Session', async () => {
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(queryObjects(MpxVirtualCode, { format: 'count' })).toBe(0)
+
+    const entrySource = `export const ok = true\n`
+    const childSource = `<script setup lang="ts">
+defineProps<{ title: string }>()
+</script>
+<script type="application/json">{"component":true}</script>`
+    const pageSource = `<template>
+  <child title="hello" />
+</template>
+<script setup lang="ts">
+defineExpose({})
+</script>
+<script type="application/json">{"usingComponents":{"child":"./child.mpx"}}</script>`
+
+    const setup = () => {
+      const env = createTsServerSession({
+        'proj1/tsconfig.json': baseTsconfig,
+        'proj1/src/entry.ts': entrySource,
+        'proj1/src/child.mpx': childSource,
+        'proj1/src/page.mpx': pageSource,
+        'proj2/tsconfig.json': baseTsconfig,
+        'proj2/src/entry.ts': entrySource,
+        'proj2/src/child.mpx': childSource,
+        'proj2/src/page.mpx': pageSource,
+      })
+
+      const openAndQueryProject1 = () => {
+        env.open('proj1/src/entry.ts')
+        env.open('proj1/src/page.mpx')
+        const page1 = env.filePath('proj1/src/page.mpx')
+        expect(env.send<string[]>('_mpx:getComponentNames', [page1])).toContain(
+          'child',
+        )
+        expect(
+          env.send<{ name: string }[]>('_mpx:getComponentProps', [
+            page1,
+            'child',
+          ]),
+        ).toEqual(
+          expect.arrayContaining([expect.objectContaining({ name: 'title' })]),
+        )
+        env.send('_mpx:fileReferences', {
+          file: env.filePath('proj1/src/child.mpx'),
+        })
+        const ref = new WeakRef(env.getProject('proj1/src/page.mpx'))
+        env.close('proj1/src/entry.ts')
+        env.close('proj1/src/page.mpx')
+        return ref
+      }
+      const proj1Ref = openAndQueryProject1()
+
+      // Opening proj2 triggers TS cleanupProjectsAndInferredProjects and closes proj1.
+      env.open('proj2/src/entry.ts')
+      env.open('proj2/src/page.mpx')
+      const page2 = env.filePath('proj2/src/page.mpx')
+      expect(env.send<string[]>('_mpx:getComponentNames', [page2])).toContain(
+        'child',
+      )
+
+      return {
+        proj1Ref,
+        dispose: () => env.dispose(),
+      }
+    }
+
+    let handle: ReturnType<typeof setup> | undefined = setup()
+    try {
+      await new Promise(resolve => setTimeout(resolve, 60))
+      // queryObjects triggers a full V8 GC; only proj2's 2 .mpx files remain alive.
+      expect(queryObjects(MpxVirtualCode, { format: 'count' })).toBe(2)
+      expect(handle.proj1Ref.deref()).toBeUndefined()
+    } finally {
+      handle?.dispose()
+      handle = undefined
+    }
+
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(queryObjects(MpxVirtualCode, { format: 'count' })).toBe(0)
+  })
+})

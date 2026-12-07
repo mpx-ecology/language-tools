@@ -75,6 +75,7 @@ export function createMpxLanguagePlugin<T>(
   getApplicationDependencies(fileName: string): readonly string[]
   getMissingApplicationDependencies(fileName: string): readonly string[]
   getTrackedApplications(): readonly string[]
+  getVirtualCodeFileNames(): readonly string[]
   hasVirtualCode(fileName: string): boolean
   isApplicationDirty(fileName: string): boolean
   invalidateApplicationDependents(appFileName: string): void
@@ -207,6 +208,9 @@ export function createMpxLanguagePlugin<T>(
     getTrackedApplications() {
       return [...applicationDependents.keys()]
     },
+    getVirtualCodeFileNames() {
+      return [...fileRegistry.keys()]
+    },
     hasVirtualCode(fileName) {
       return fileRegistry.has(fileName)
     },
@@ -231,6 +235,7 @@ export function createMpxLanguagePlugin<T>(
       changedFiles.clear()
       externalProjectDirty = false
       if (ownsFileRegistry) {
+        for (const code of fileRegistry.values()) code.dispose()
         for (const plugin of plugins) plugin.dispose?.()
         fileRegistry.clear()
       }
@@ -279,6 +284,7 @@ export function createMpxLanguagePlugin<T>(
       changedFiles.delete(fileName)
       if (!ownsFileRegistry) return
       if (fileRegistry.get(fileName) !== code) return
+      code.dispose()
       fileRegistry.delete(fileName)
       updateApplicationLookups(fileName)
       for (const plugin of plugins) plugin.disposeFile?.(fileName)

@@ -3,12 +3,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { queryObjects } from 'node:v8'
 import * as ts from 'typescript'
-import { createLanguage } from '@volar/language-core'
+import { createLanguage, isHoverEnabled } from '@volar/language-core'
 import { expect, it, vi } from 'vitest'
 import {
   MpxVirtualCode,
   createMpxLanguagePlugin,
   getDefaultCompilerOptions,
+  tsCodegen,
 } from '../src'
 
 const snapshot = ts.ScriptSnapshot.fromString('<template><view /></template>')
@@ -209,6 +210,355 @@ it('invalidates application consumers when a packages entry changes its manifest
   }
 })
 
+it('collects disposed MpxVirtualCode instances across template compilation, app subscriptions, and retained service snapshots', async () => {
+  // Let any async FSWatcher close handles from earlier tests finish tearing down.
+  await new Promise(resolve => setTimeout(resolve, 50))
+  expect(queryObjects(MpxVirtualCode, { format: 'count' })).toBe(0)
+
+  const options = getDefaultCompilerOptions()
+  options.__setupedGlobalTypes = true
+  const appFile = '/gc-test/app.mpx'
+  const pageFile = '/gc-test/pages/index.mpx'
+  const appSource = ts.ScriptSnapshot.fromString(
+    '<script type="application/json">{"usingComponents":{"panel":"../panel.mpx"}}</script>',
+  )
+  const pageSource = ts.ScriptSnapshot.fromString(
+    '<template><view wx:if="{{ ok }}">{{ msg }}</view></template>\n<script lang="ts">createComponent({ data: { ok: true, msg: "hi" } })</script>\n<script type="application/json">{"usingComponents":{"panel":"../panel.mpx"}}</script>',
+  )
+  const plugin = createMpxLanguagePlugin(
+    ts,
+    { configFilePath: '/gc-test/tsconfig.json' },
+    options,
+    (name: string) => name,
+    undefined,
+    false,
+    { serviceScriptOnly: true },
+  )
+  const language = createLanguage([plugin], new Map(), () => {})
+  let retainedSnapshot: ts.IScriptSnapshot | undefined
+  try {
+    const setupAndDeletePage = () => {
+      language.scripts.set(appFile, appSource, 'mpx')
+      const pageScript = language.scripts.set(pageFile, pageSource, 'mpx')!
+      const root = pageScript.generated!.root as MpxVirtualCode
+      // Trigger template compilation, app signal subscription, and embedded snapshot creation.
+      expect(root.sfc.usingComponents?.has('panel')).toBe(true)
+      expect(root.sfc.resolvedUsingComponents?.result).toBeDefined()
+      retainedSnapshot =
+        plugin.typescript!.getServiceScript(root)!.code.snapshot
+      expect(retainedSnapshot.getLength()).toBeGreaterThan(0)
+      language.scripts.delete(pageFile)
+    }
+    setupAndDeletePage()
+    // @vue/compiler-core currentOptions, alien-signals deps, and retained snapshots must not pin page.
+    expect(queryObjects(MpxVirtualCode, { format: 'count' })).toBe(1)
+
+    language.scripts.delete(appFile)
+    plugin.dispose()
+    expect(queryObjects(MpxVirtualCode, { format: 'count' })).toBe(0)
+    expect(
+      retainedSnapshot!.getText(0, retainedSnapshot!.getLength()),
+    ).toContain('export default __VLS_self')
+  } finally {
+    plugin.dispose()
+  }
+})
+
+it('collects fallback MpxVirtualCode instances including owner transfer without __setupedGlobalTypes', async () => {
+  await new Promise(resolve => setTimeout(resolve, 50))
+  expect(queryObjects(MpxVirtualCode, { format: 'count' })).toBe(0)
+
+  const plugin = createMpxLanguagePlugin(
+    ts,
+    { configFilePath: '/fallback-gc-test/tsconfig.json' },
+    getDefaultCompilerOptions(),
+    (name: string) => name,
+    undefined,
+    false,
+    { serviceScriptOnly: true },
+  )
+  const language = createLanguage([plugin], new Map(), () => {})
+  const ownerFile = '/fallback-gc-test/owner.mpx'
+  const pageCount = 24
+  try {
+    const setupAndDeletePages = () => {
+      const read = (fileName: string) => {
+        const script = language.scripts.set(fileName, snapshot, 'mpx')!
+        const root = script.generated!.root as MpxVirtualCode
+        expect(
+          plugin.typescript!.getServiceScript(root)!.code.snapshot.getLength(),
+        ).toBeGreaterThan(0)
+      }
+      read(ownerFile)
+      for (let i = 0; i < pageCount; i++) {
+        read(`/fallback-gc-test/page-${i}.mpx`)
+      }
+      for (let i = 0; i < pageCount; i++) {
+        language.scripts.delete(`/fallback-gc-test/page-${i}.mpx`)
+      }
+    }
+    setupAndDeletePages()
+    expect(queryObjects(MpxVirtualCode, { format: 'count' })).toBe(1)
+
+    language.scripts.delete(ownerFile)
+    expect(queryObjects(MpxVirtualCode, { format: 'count' })).toBe(0)
+  } finally {
+    plugin.dispose()
+  }
+})
+
+it('reuses generated script and snapshot when only source offsets shift in non-service-only mode', () => {
+  const options = getDefaultCompilerOptions()
+  options.__setupedGlobalTypes = true
+  const plugin = createMpxLanguagePlugin(
+    ts,
+    { configFilePath: '/offset-reuse/tsconfig.json' },
+    options,
+    (name: string) => name,
+  )
+  const language = createLanguage([plugin], new Map(), () => {})
+  const fileName = '/offset-reuse/page.mpx'
+  const baseText =
+    '<template><view>{{ value }}</view></template>\n<script setup lang="ts">\nconst value = 1\n</script>'
+  try {
+    const firstScript = language.scripts.set(
+      fileName,
+      ts.ScriptSnapshot.fromString(baseText),
+      'mpx',
+    )!
+    const root = firstScript.generated!.root as MpxVirtualCode
+    const codegen = tsCodegen.get(root.sfc)!
+    const firstGenerated = codegen.getGeneratedScript()
+    const firstEmbedded = plugin.typescript!.getServiceScript(root)!.code
+    const firstSnapshot = firstEmbedded.snapshot
+    const findMappingContaining = (
+      mappings: typeof firstEmbedded.mappings,
+      offset: number,
+    ) =>
+      mappings.find(m =>
+        m.sourceOffsets.some(
+          (start, index) =>
+            offset >= start && offset < start + m.lengths[index],
+        ),
+      )
+
+    const firstOffset = baseText.indexOf('value = 1')
+    const firstMapping = findMappingContaining(
+      firstEmbedded.mappings,
+      firstOffset,
+    )
+    expect(firstMapping).toBeDefined()
+
+    const shiftedText = '\n\n' + baseText
+    const secondScript = language.scripts.set(
+      fileName,
+      ts.ScriptSnapshot.fromString(shiftedText),
+      'mpx',
+    )!
+    const nextRoot = secondScript.generated!.root as MpxVirtualCode
+    const secondGenerated = codegen.getGeneratedScript()
+    const secondEmbedded = plugin.typescript!.getServiceScript(nextRoot)!.code
+    const secondSnapshot = secondEmbedded.snapshot
+    const secondOffset = shiftedText.indexOf('value = 1')
+    const secondMapping = findMappingContaining(
+      secondEmbedded.mappings,
+      secondOffset,
+    )
+
+    expect(secondGenerated).toBe(firstGenerated)
+    expect(secondSnapshot).toBe(firstSnapshot)
+    expect(secondMapping).toBeDefined()
+    expect(secondMapping!.sourceOffsets[0]).toBe(
+      firstMapping!.sourceOffsets[0] + 2,
+    )
+  } finally {
+    plugin.dispose()
+  }
+})
+
+it('preserves incremental expression AST caching for large templates over 1,024 expressions', () => {
+  const originalCreateSourceFile = ts.createSourceFile
+  const createSourceFileSpy = vi.fn(originalCreateSourceFile)
+  const compiler = { ...ts, createSourceFile: createSourceFileSpy }
+  const options = getDefaultCompilerOptions()
+  options.__setupedGlobalTypes = true
+  const plugin = createMpxLanguagePlugin(
+    compiler,
+    { configFilePath: '/large-template/tsconfig.json' },
+    options,
+    (name: string) => name,
+  )
+  const language = createLanguage([plugin], new Map(), () => {})
+  const fileName = '/large-template/index.mpx'
+  const items = Array.from(
+    { length: 1100 },
+    (_, i) => `<view>{{ item${i}.label }}</view>`,
+  ).join('\n')
+  const text1 = `<template>\n${items}\n</template>`
+  const needle = 'item1099.label'
+  const insertAt = text1.indexOf(needle) + needle.length
+  const text2 = text1.slice(0, insertAt) + 's' + text1.slice(insertAt)
+  const snap1 = ts.ScriptSnapshot.fromString(text1)
+  const snap2: ts.IScriptSnapshot = {
+    getText: (start, end) => text2.slice(start, end),
+    getLength: () => text2.length,
+    getChangeRange: old =>
+      old === snap1
+        ? { span: { start: insertAt, length: 0 }, newLength: 1 }
+        : undefined,
+  }
+  try {
+    const first = language.scripts.set(fileName, snap1, 'mpx')!
+    expect(
+      plugin
+        .typescript!.getServiceScript(first.generated!.root)!
+        .code.snapshot.getLength(),
+    ).toBeGreaterThan(0)
+    createSourceFileSpy.mockClear()
+
+    const second = language.scripts.set(fileName, snap2, 'mpx')!
+    expect(
+      plugin
+        .typescript!.getServiceScript(second.generated!.root)!
+        .code.snapshot.getLength(),
+    ).toBeGreaterThan(0)
+    const exprParses = createSourceFileSpy.mock.calls.filter(
+      ([file]) => file === 'mpx_ast.ts',
+    )
+    expect(exprParses.length).toBeLessThanOrEqual(2)
+  } finally {
+    plugin.dispose()
+  }
+})
+
+it('preserves wx:ref transforms and isolates code feature metadata across custom plugins', () => {
+  const options = getDefaultCompilerOptions()
+  options.__setupedGlobalTypes = true
+  options.plugins.push(() => ({
+    name: 'custom-ref-and-diagnostic-override',
+    order: 100,
+    resolveTemplateCompilerOptions(compilerOptions) {
+      return {
+        ...compilerOptions,
+        nodeTransforms: [
+          ...(compilerOptions.nodeTransforms ?? []),
+          node => {
+            if (node.type === 1) {
+              for (const prop of node.props) {
+                if (prop.type === 6 && prop.name === 'a:ref') {
+                  prop.name = 'wx:ref'
+                }
+              }
+            }
+          },
+        ],
+      }
+    },
+    resolveEmbeddedCode(fileName, _sfc, code) {
+      if (!fileName.endsWith('/A.mpx') || code.id !== 'script_ts') return
+      for (const seg of code.content) {
+        if (
+          typeof seg !== 'string' &&
+          seg[0] === 'title' &&
+          seg[1] === 'template' &&
+          typeof seg[3].verification === 'object'
+        ) {
+          seg[3].verification = false
+        }
+      }
+    },
+  }))
+  const plugin = createMpxLanguagePlugin(
+    ts,
+    { configFilePath: '/custom-plugin/tsconfig.json' },
+    options,
+    (name: string) => name,
+  )
+  const language = createLanguage([plugin], new Map(), () => {})
+  const consumerSource = (extra = '') =>
+    `<template><grand title="{{ 14 }}" />${extra}</template>
+<script setup lang="ts">const { refs } = useContext()</script>
+<script type="application/json">{"usingComponents":{"grand":"./grand.mpx"}}</script>`
+  try {
+    language.scripts.set(
+      '/custom-plugin/grand.mpx',
+      ts.ScriptSnapshot.fromString(
+        '<script setup lang="ts">defineProps<{ title: string }>()</script>',
+      ),
+      'mpx',
+    )
+    const scriptA = language.scripts.set(
+      '/custom-plugin/A.mpx',
+      ts.ScriptSnapshot.fromString(consumerSource('<view a:ref="panel" />')),
+      'mpx',
+    )!
+    const textA = plugin
+      .typescript!.getServiceScript(scriptA.generated!.root)!
+      .code.snapshot.getText(
+        0,
+        plugin
+          .typescript!.getServiceScript(scriptA.generated!.root)!
+          .code.snapshot.getLength(),
+      )
+    expect(textA).toContain('panel')
+    expect(textA).toContain('WechatMiniprogram.NodesRef')
+
+    const scriptB = language.scripts.set(
+      '/custom-plugin/B.mpx',
+      ts.ScriptSnapshot.fromString(consumerSource()),
+      'mpx',
+    )!
+    const embeddedA = plugin.typescript!.getServiceScript(
+      scriptA.generated!.root,
+    )!.code
+    const embeddedB = plugin.typescript!.getServiceScript(
+      scriptB.generated!.root,
+    )!.code
+    const titleOffsetA = consumerSource('<view a:ref="panel" />').indexOf(
+      'title=',
+    )
+    const titleOffsetB = consumerSource().indexOf('title=')
+    const mappingA = embeddedA.mappings.find(
+      m => m.sourceOffsets[0] === titleOffsetA && m.lengths[0] === 5,
+    )
+    const mappingB = embeddedB.mappings.find(
+      m => m.sourceOffsets[0] === titleOffsetB && m.lengths[0] === 5,
+    )
+    expect(mappingA?.data.verification).toBe(false)
+    expect(Boolean(mappingB?.data.verification)).toBe(true)
+  } finally {
+    plugin.dispose()
+  }
+})
+
+it('retains public MpxVirtualCode.initSnapshot compatibility across updates', () => {
+  const options = getDefaultCompilerOptions()
+  options.__setupedGlobalTypes = true
+  const plugin = createMpxLanguagePlugin(
+    ts,
+    {},
+    options,
+    (name: string) => name,
+  )
+  const language = createLanguage([plugin], new Map(), () => {})
+  try {
+    const initial = ts.ScriptSnapshot.fromString(
+      '<template><view /></template>',
+    )
+    const next = ts.ScriptSnapshot.fromString(
+      '<template><view>next</view></template>',
+    )
+    const root = language.scripts.set('/init-snap.mpx', initial, 'mpx')!
+      .generated!.root as MpxVirtualCode
+    expect(root.initSnapshot).toBe(initial)
+    language.scripts.set('/init-snap.mpx', next, 'mpx')
+    expect(root.initSnapshot).toBe(initial)
+    expect(root.snapshot).toBe(next)
+  } finally {
+    plugin.dispose()
+  }
+})
+
 it('shares missing app lookups within a graph while preserving live associations and the next graph', () => {
   const root = '/mpx-application-lookup-test'
   const plugin = createMpxLanguagePlugin(
@@ -261,5 +611,105 @@ it('shares missing app lookups within a graph while preserving live associations
     })
   } finally {
     plugin.dispose()
+  }
+})
+
+it('refreshes Volar SourceMap when app.mpx changes component registrations without editing the page', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mpx-app-hover-refresh-'))
+  const appFile = path.join(dir, 'app.mpx')
+  const panelFile = path.join(dir, 'panel.mpx')
+  const pageFile = path.join(dir, 'pages/index.mpx')
+  fs.mkdirSync(path.join(dir, 'pages'), { recursive: true })
+
+  const appMulti = `<script name="json">
+module.exports = {
+  usingComponents: __mpx_mode__ === 'wx'
+    ? { 'app-panel': './panel.mpx?env=a' }
+    : { 'app-panel': './panel.mpx?env=b' }
+}
+</script>`
+  const appSingle = `<script name="json">
+module.exports = {
+  usingComponents: {
+    'app-panel': './panel.mpx'
+  }
+}
+</script>`
+  const panelSrc =
+    '<template><view /></template><script setup lang="ts">defineProps<{ title: string }>()</script>'
+  const pageSrc =
+    '<template><app-panel title="hi" /></template><script setup lang="ts"></script><script type="application/json">{}</script>'
+
+  fs.writeFileSync(appFile, appMulti)
+  fs.writeFileSync(panelFile, panelSrc)
+  fs.writeFileSync(pageFile, pageSrc)
+
+  const files = new Map<string, ts.IScriptSnapshot>([
+    [appFile, ts.ScriptSnapshot.fromString(appMulti)],
+    [panelFile, ts.ScriptSnapshot.fromString(panelSrc)],
+    [pageFile, ts.ScriptSnapshot.fromString(pageSrc)],
+  ])
+  const options = getDefaultCompilerOptions()
+  options.__setupedGlobalTypes = true
+  const plugin = createMpxLanguagePlugin(
+    ts,
+    { configFilePath: path.join(dir, 'tsconfig.json') },
+    options,
+    (name: string) => name,
+  )
+  const language = createLanguage([plugin], new Map(), id => {
+    const snap = files.get(id)
+    if (snap) language.scripts.set(id, snap)
+  })
+  const titleOffset = pageSrc.indexOf('title')
+  const hasTitleHover = (
+    script: NonNullable<ReturnType<typeof language.scripts.get>>,
+  ) => {
+    const embedded = script.generated!.embeddedCodes.get('script_ts')!
+    const map = language.maps.get(embedded, script)
+    return {
+      embedded,
+      hoverEnabled: [...map.toGeneratedLocation(titleOffset)].some(([, m]) =>
+        isHoverEnabled(m.data),
+      ),
+    }
+  }
+
+  try {
+    const page1 = language.scripts.get(pageFile)!
+    const first = hasTitleHover(page1)
+    expect(first.hoverEnabled).toBe(false)
+
+    // Switch app.mpx to a single registration pointing to the same panel.mpx
+    // without editing page.mpx; generated TS text stays identical, but
+    // prop hover metadata changes and Volar's SourceMap must refresh.
+    const singleSnap = ts.ScriptSnapshot.fromString(appSingle)
+    files.set(appFile, singleSnap)
+    language.scripts.set(appFile, singleSnap)
+    page1.isAssociationDirty = true
+
+    const page2 = language.scripts.get(pageFile)!
+    const second = hasTitleHover(page2)
+    expect(
+      second.embedded.snapshot.getText(0, second.embedded.snapshot.getLength()),
+    ).toBe(
+      first.embedded.snapshot.getText(0, first.embedded.snapshot.getLength()),
+    )
+    expect(second.embedded.snapshot).not.toBe(first.embedded.snapshot)
+    expect(second.hoverEnabled).toBe(true)
+
+    // Switching back from single -> multi must also refresh Volar's SourceMap.
+    const multiSnap2 = ts.ScriptSnapshot.fromString(appMulti)
+    files.set(appFile, multiSnap2)
+    language.scripts.set(appFile, multiSnap2)
+    page2.isAssociationDirty = true
+
+    const page3 = language.scripts.get(pageFile)!
+    const third = hasTitleHover(page3)
+    expect(third.embedded.snapshot).not.toBe(second.embedded.snapshot)
+    expect(third.hoverEnabled).toBe(false)
+  } finally {
+    plugin.dispose()
+    fs.rmSync(dir, { recursive: true, force: true })
   }
 })

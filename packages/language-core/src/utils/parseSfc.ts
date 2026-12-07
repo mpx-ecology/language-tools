@@ -17,19 +17,27 @@ declare module '@vue/compiler-sfc' {
   }
 }
 
-export function parse(source: string): SFCParseResult {
-  const errors: CompilerError[] = []
-  const ast = CompilerDOM.parse(source, {
+const returnTrue = () => true
+
+function createSfcParseOptions(
+  errors: CompilerError[],
+): CompilerDOM.ParserOptions {
+  return {
     // there are no components at SFC parsing level
-    isNativeTag: () => true,
+    isNativeTag: returnTrue,
     // preserve all whitespaces
-    isPreTag: () => true,
+    isPreTag: returnTrue,
     parseMode: 'sfc',
     onError: e => {
       errors.push(e)
     },
     comments: true,
-  })
+  }
+}
+
+export function parse(source: string): SFCParseResult {
+  const errors: CompilerError[] = []
+  const ast = CompilerDOM.parse(source, createSfcParseOptions(errors))
   const descriptor: SFCDescriptor = {
     filename: 'anonymous.mpx',
     source,

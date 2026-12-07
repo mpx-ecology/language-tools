@@ -11,7 +11,14 @@ export function* generateTemplateRefs(
   options: ScriptCodegenOptions,
 ): Generator<Code> {
   const refs = new Map<string, { type: string; offset: number }[]>()
-  if (options.sfc.template?.ast) visit(options.sfc.template.ast, false)
+  if (
+    options.sfc.template &&
+    (options.mpxCompilerOptions.plugins.length > 0 ||
+      options.sfc.template.content.includes('wx:ref')) &&
+    options.sfc.template.ast
+  ) {
+    visit(options.sfc.template.ast, false)
+  }
   yield `type __VLS_TemplateRefs = {}`
   for (const [name, entries] of refs) {
     const type = [...new Set(entries.map(entry => entry.type))].join(' | ')
