@@ -34,7 +34,7 @@ export function* generateWxFor(
   const sourceVar = ctx.getInternalVariable()
   yield `const ${sourceVar} = `
   if (source.type === CompilerDOM.NodeTypes.SIMPLE_EXPRESSION) {
-    yield `__VLS_getWxForSourceType(`
+    yield `__MPX_VLS_getWxForSourceType(`
     if (source.isStatic) {
       yield* [
         '(',

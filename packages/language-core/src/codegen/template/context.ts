@@ -67,7 +67,7 @@ export function createTemplateCodegenContext(
         // this completion view, without changing the real template context.
         const templateContext = wxsModules.size
           ? '__VLS_wxsCompletionContext'
-          : '(__MPX_ctx as __VLS_PickNotAny<typeof __MPX_ctx, {}>)'
+          : '(__MPX_ctx as __MPX_VLS_PickNotAny<typeof __MPX_ctx, {}>)'
         yield `const ${name} = { ...${templateContext}, ${key} }${endOfLine}`
       }
       // Only completion uses this merged view. The original expression keeps

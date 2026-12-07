@@ -192,7 +192,7 @@ export function* generateElementProps(
         const propertyName =
           prop.arg?.type === CompilerDOM.NodeTypes.SIMPLE_EXPRESSION
             ? !prop.arg.isStatic
-              ? `[__VLS_tryAsConstant(\`$\{${prop.arg.content}\}Modifiers\`)]`
+              ? `[__MPX_VLS_tryAsConstant(\`$\{${prop.arg.content}\}Modifiers\`)]`
               : camelize(propName) + `Modifiers`
             : `modelModifiers`
         const codes = [...generateModifiers(ctx, prop, propertyName)]

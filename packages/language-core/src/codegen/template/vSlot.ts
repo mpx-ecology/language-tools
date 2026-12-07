@@ -86,7 +86,7 @@ export function* generateVSlot(
 
   if (options.mpxCompilerOptions.strictSlotChildren && node.children.length) {
     const { start, end } = getElementInnerLoc(options, node)
-    yield `(): __VLS_NormalizeSlotReturns<typeof ${slotVar}> => (`
+    yield `(): __MPX_VLS_NormalizeSlotReturns<typeof ${slotVar}> => (`
     yield* wrapWith(
       start,
       end,
@@ -161,7 +161,7 @@ function* generateSlotParameters(
     nextStart = end
   }
   yield chunk(nextStart, expression.equalsGreaterThanToken.pos - 1)
-  yield `] = __VLS_getSlotParameters(${slotVar}`
+  yield `] = __MPX_VLS_getSlotParameters(${slotVar}`
 
   if (types.some(t => t)) {
     yield `, `

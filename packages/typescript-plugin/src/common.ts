@@ -17,6 +17,10 @@ import { transformTemplateDiagnostic } from './utils/diagnostics'
 
 const windowsPathReg = /\\/g
 
+function hasInternalVlsPrefix(text: string | undefined): boolean {
+  return !!text && (text.includes('__VLS_') || text.includes('__MPX_VLS_'))
+}
+
 export function proxyLanguageServiceForMpx<T>(
   ts: typeof import('typescript'),
   language: Language<T>,
@@ -287,11 +291,11 @@ function getCompletionsAtPosition(
       formattingSettings,
     )
     if (result) {
-      // filter __VLS_
+      // filter __VLS_ and __MPX_VLS_ helpers
       result.entries = result.entries.filter(
         entry =>
-          !entry.name.includes('__VLS_') &&
-          !entry.labelDetails?.description?.includes('__VLS_'),
+          !hasInternalVlsPrefix(entry.name) &&
+          !hasInternalVlsPrefix(entry.labelDetails?.description),
       )
       // modify label
       for (const item of result.entries) {
@@ -383,8 +387,8 @@ function getCodeFixesAtPosition(
 ): ts.LanguageService['getCodeFixesAtPosition'] {
   return (...args) => {
     let result = getCodeFixesAtPosition(...args)
-    // filter __VLS_
-    result = result.filter(entry => !entry.description.includes('__VLS_'))
+    // filter __VLS_ and __MPX_VLS_ helpers
+    result = result.filter(entry => !hasInternalVlsPrefix(entry.description))
     return result
   }
 }

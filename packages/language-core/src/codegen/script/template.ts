@@ -65,7 +65,7 @@ function* generateTemplateCtx(
 }
 
 function* generateTemplateElements(): Generator<Code> {
-  yield `let __VLS_elements!: __VLS_NativeComponents${endOfLine}`
+  yield `let __VLS_elements!: __MPX_VLS_NativeComponents${endOfLine}`
 }
 
 function* generateTemplateComponents(
@@ -74,11 +74,11 @@ function* generateTemplateComponents(
   const hasRawOptions = options.sfc.scriptSetup
     ? !!options.scriptSetupRanges?.defineOptions?.arg
     : !!options.scriptRanges?.createComponentObj
-  yield `const __MPX_scriptComponents = ${hasRawOptions ? '__VLS_GetRawComponents(__VLS_rawOptions)' : '{}'}${endOfLine}`
-  yield `type __VLS_RegisteredLocalComponents = __VLS_SpreadMerge<typeof __MPX_jsonComponents, typeof __MPX_scriptComponents>${endOfLine}`
-  yield `type __VLS_LocalComponents = __VLS_SpreadMerge<__VLS_KnownProperties<typeof __MPX_ctx>, __VLS_RegisteredLocalComponents>${endOfLine}`
-  yield `let __VLS_registeredComponents!: __VLS_SpreadMerge<__VLS_PickNotAny<__VLS_GlobalComponents, {}>, __VLS_RegisteredLocalComponents>${endOfLine}`
-  yield `let __VLS_components!: __VLS_SpreadMerge<typeof __VLS_registeredComponents, __VLS_LocalComponents>${endOfLine}`
+  yield `const __MPX_scriptComponents = ${hasRawOptions ? '__MPX_VLS_GetRawComponents(__VLS_rawOptions)' : '{}'}${endOfLine}`
+  yield `type __VLS_RegisteredLocalComponents = __MPX_VLS_SpreadMerge<typeof __MPX_jsonComponents, typeof __MPX_scriptComponents>${endOfLine}`
+  yield `type __VLS_LocalComponents = __MPX_VLS_SpreadMerge<__MPX_VLS_KnownProperties<typeof __MPX_ctx>, __VLS_RegisteredLocalComponents>${endOfLine}`
+  yield `let __VLS_registeredComponents!: __MPX_VLS_SpreadMerge<__MPX_VLS_PickNotAny<__MPX_VLS_GlobalComponents, {}>, __VLS_RegisteredLocalComponents>${endOfLine}`
+  yield `let __VLS_components!: __MPX_VLS_SpreadMerge<typeof __VLS_registeredComponents, __VLS_LocalComponents>${endOfLine}`
 }
 
 export function* generateTemplateDirectives(
@@ -93,7 +93,7 @@ export function* generateTemplateDirectives(
   }
   yield endOfLine
 
-  yield `let __VLS_directives!: __VLS_LocalDirectives & __VLS_GlobalDirectives${endOfLine}`
+  yield `let __VLS_directives!: __VLS_LocalDirectives & __MPX_VLS_GlobalDirectives${endOfLine}`
 }
 
 function* generateTemplateBody(

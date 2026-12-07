@@ -16,7 +16,7 @@ export function* generateEmitsOption(
   }[] = []
   if (scriptSetupRanges.defineProp.some(p => p.isModel)) {
     codes.push({
-      optionExp: `{} as __VLS_NormalizeEmits<typeof __VLS_modelEmit>`,
+      optionExp: `{} as __MPX_VLS_NormalizeEmits<typeof __VLS_modelEmit>`,
       typeOptionType: `__VLS_ModelEmit`,
     })
   }

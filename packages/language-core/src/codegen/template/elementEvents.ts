@@ -37,8 +37,8 @@ export function* generateElementEvents(
       if (!emitsVar) {
         emitsVar = ctx.getInternalVariable()
         propsVar = ctx.getInternalVariable()
-        yield `let ${emitsVar}!: __VLS_ResolveEmits<typeof ${componentOriginalVar}, typeof ${componentCtxVar}.emit>${endOfLine}`
-        yield `let ${propsVar}!: __VLS_FunctionalComponentProps<typeof ${componentFunctionalVar}, typeof ${componentVNodeVar}>${endOfLine}`
+        yield `let ${emitsVar}!: __MPX_VLS_ResolveEmits<typeof ${componentOriginalVar}, typeof ${componentCtxVar}.emit>${endOfLine}`
+        yield `let ${propsVar}!: __MPX_VLS_FunctionalComponentProps<typeof ${componentFunctionalVar}, typeof ${componentVNodeVar}>${endOfLine}`
       }
       const source = getAtModeBaseName(prop.arg?.loc.source ?? 'model-value')
       const start = prop.arg?.loc.start.offset
@@ -48,7 +48,7 @@ export function* generateElementEvents(
         propPrefix = 'onUpdate:'
         emitPrefix = 'update:'
       }
-      yield `(): __VLS_NormalizeComponentEvent<typeof ${propsVar}, typeof ${emitsVar}, '${camelize(propPrefix + source)}', '${emitPrefix + source}', '${camelize(emitPrefix + source)}'> => (${newLine}`
+      yield `(): __MPX_VLS_NormalizeComponentEvent<typeof ${propsVar}, typeof ${emitsVar}, '${camelize(propPrefix + source)}', '${emitPrefix + source}', '${camelize(emitPrefix + source)}'> => (${newLine}`
       if (prop.name === 'on') {
         yield `{ `
         yield* generateObjectProperty(

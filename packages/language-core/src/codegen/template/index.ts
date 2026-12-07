@@ -115,7 +115,7 @@ function* generateWxsModules(
   }
   if (ctx.wxsModules.size) {
     yield `}${endOfLine}`
-    yield `const __VLS_wxsCompletionContext = { ...(__MPX_ctx as __VLS_PickNotAny<typeof __MPX_ctx, {}>), ...__VLS_wxsModules }${endOfLine}`
+    yield `const __VLS_wxsCompletionContext = { ...(__MPX_ctx as __MPX_VLS_PickNotAny<typeof __MPX_ctx, {}>), ...__VLS_wxsModules }${endOfLine}`
   }
 }
 

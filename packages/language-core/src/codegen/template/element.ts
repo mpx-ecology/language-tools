@@ -129,7 +129,7 @@ export function* generateComponent(
     }
     yield `)${endOfLine}`
   } else if (!isComponentTag) {
-    yield `const ${componentOriginalVar} = ({} as __VLS_WithComponent<${JSON.stringify(node.tag)}, __VLS_LocalComponents, `
+    yield `const ${componentOriginalVar} = ({} as __MPX_VLS_WithComponent<${JSON.stringify(node.tag)}, __VLS_LocalComponents, `
     if (options.selfComponentName === node.tag) {
       yield `typeof __VLS_self`
     } else {
@@ -183,7 +183,7 @@ export function* generateComponent(
   }
 
   yield `// @ts-ignore${newLine}`
-  yield `const ${componentFunctionalVar} = __VLS_asFunctionalComponent(${componentOriginalVar}, new ${componentOriginalVar}({${newLine}`
+  yield `const ${componentFunctionalVar} = __MPX_VLS_asFunctionalComponent(${componentOriginalVar}, new ${componentOriginalVar}({${newLine}`
   yield* generateElementProps(
     options,
     ctx,
@@ -244,7 +244,7 @@ export function* generateComponent(
     ),
     `}`,
   )
-  yield `, ...__VLS_functionalComponentArgsRest(${componentFunctionalVar}))${endOfLine}`
+  yield `, ...__MPX_VLS_functionalComponentArgsRest(${componentFunctionalVar}))${endOfLine}`
 
   yield* generateFailedPropExps(options, ctx, failedPropExps)
   yield* generateElementEvents(
@@ -294,7 +294,7 @@ export function* generateComponent(
   yield* generateVSlot(options, ctx, node, slotDir)
 
   if (ctx.currentComponent.used) {
-    yield `var ${componentCtxVar}!: __VLS_FunctionalComponentCtx<typeof ${componentOriginalVar}, typeof ${componentVNodeVar}>${endOfLine}`
+    yield `var ${componentCtxVar}!: __MPX_VLS_FunctionalComponentCtx<typeof ${componentOriginalVar}, typeof ${componentVNodeVar}>${endOfLine}`
   }
 }
 
@@ -309,12 +309,12 @@ export function* generateElement(
   const isExternalNodeTag = options.usingComponents?.has(node.tag) ?? false
 
   ctx.currentComponent?.childTypes.push(
-    `__VLS_NativeElements['${isExternalNodeTag ? 'external-' : ''}${node.tag}']`,
+    `__MPX_VLS_NativeElements['${isExternalNodeTag ? 'external-' : ''}${node.tag}']`,
   )
 
   ctx.templateNodeTags.push(identity)
 
-  yield `__VLS_asFunctionalElement(__VLS_elements`
+  yield `__MPX_VLS_asFunctionalElement(__VLS_elements`
   yield* generateElementNodeTag(
     options,
     ctx,
@@ -364,7 +364,7 @@ export function* generateElement(
 
   const [refName, offset] = yield* generateElementReference(options, ctx, node)
   if (refName && offset) {
-    let typeExp = `__VLS_NativeElements['${isExternalNodeTag ? 'external-' : ''}${node.tag}']`
+    let typeExp = `__MPX_VLS_NativeElements['${isExternalNodeTag ? 'external-' : ''}${node.tag}']`
     if (ctx.inWxFor) {
       typeExp += `[]`
     }
@@ -372,7 +372,7 @@ export function* generateElement(
   }
   if (ctx.singleRootNodes.has(node)) {
     ctx.singleRootElTypes.push(
-      `__VLS_NativeElements['${isExternalNodeTag ? 'external-' : ''}${node.tag}']`,
+      `__MPX_VLS_NativeElements['${isExternalNodeTag ? 'external-' : ''}${node.tag}']`,
     )
   }
 

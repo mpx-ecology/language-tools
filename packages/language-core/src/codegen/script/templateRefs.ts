@@ -62,8 +62,8 @@ export function* generateTemplateRefs(
               registeredNames.includes(node.tag)
             if (component) {
               const name = JSON.stringify(node.tag)
-              const ctor = `__VLS_WithComponent<${name}, typeof __MPX_jsonComponents, void>[${name}]`
-              type = `__VLS_MpxPublicInstance<${ctor}>`
+              const ctor = `__MPX_VLS_WithComponent<${name}, typeof __MPX_jsonComponents, void>[${name}]`
+              type = `__MPX_VLS_MpxPublicInstance<${ctor}>`
               type = inFor ? `(${type})[]` : `${type} | null | undefined`
             }
             const entries = refs.get(name) ?? []

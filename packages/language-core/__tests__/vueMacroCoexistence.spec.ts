@@ -1,7 +1,10 @@
+import fs from 'node:fs'
 import { createRequire } from 'node:module'
+import os from 'node:os'
 import path from 'node:path'
 import * as ts from 'typescript'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { generateGlobalTypes, getDefaultCompilerOptions } from '../src'
 import {
   type TestLanguageService,
   createTestLanguageService,
@@ -369,5 +372,280 @@ describe.each([
         ? '(property) title?: string | undefined'
         : '(property) title: string',
     )
+  })
+})
+
+describe('global template-helper coexistence with vue.volar 3.x', () => {
+  const realMpxCoreDir = fs.realpathSync(
+    path.resolve(__dirname, '../node_modules/@mpxjs/core'),
+  )
+  const realMiniTypesDir = fs.realpathSync(
+    path.resolve(__dirname, '../node_modules/miniprogram-api-typings'),
+  )
+
+  function setupTempWorkspace(files: Record<string, string>) {
+    const root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'mpx-volar-global-coexist-')),
+    )
+    const write = (rel: string, content: string) => {
+      const target = path.join(root, rel)
+      fs.mkdirSync(path.dirname(target), { recursive: true })
+      fs.writeFileSync(target, content)
+      return target
+    }
+    for (const [rel, content] of Object.entries(files)) {
+      write(rel, content)
+    }
+    write(
+      'tsconfig.json',
+      JSON.stringify({
+        compilerOptions: {
+          target: 'ES2022',
+          module: 'ESNext',
+          moduleResolution: 'node',
+          strict: true,
+          noEmit: true,
+          skipLibCheck: true,
+        },
+        mpxCompilerOptions: {
+          strictTemplates: true,
+        },
+        include: ['*.mpx'],
+      }),
+    )
+    const nodeModules = path.join(root, 'node_modules')
+    fs.mkdirSync(path.join(nodeModules, '@mpxjs'), { recursive: true })
+    fs.symlinkSync(
+      realMpxCoreDir,
+      path.join(nodeModules, '@mpxjs', 'core'),
+      'dir',
+    )
+    fs.symlinkSync(
+      realMiniTypesDir,
+      path.join(nodeModules, 'miniprogram-api-typings'),
+      'dir',
+    )
+    return { root, write }
+  }
+
+  it('namespaces every declare global __VLS_* helper under __MPX_VLS_*', () => {
+    const text = generateGlobalTypes(getDefaultCompilerOptions())
+    const globalBlock = text.match(/declare global \{([\s\S]*?)\n\}/)
+    expect(globalBlock).not.toBeNull()
+    const bareVlsDecls = [
+      ...globalBlock![1].matchAll(
+        /^\s*(?:const|type|function)\s+(__VLS_[A-Za-z0-9_]+)/gm,
+      ),
+    ].map(match => match[1])
+    expect(bareVlsDecls).toEqual([])
+    expect(globalBlock![1]).toContain('__MPX_VLS_WithComponent')
+  })
+
+  it.each(['Vue helpers before Mpx', 'Mpx before Vue helpers'] as const)(
+    'preserves child prop diagnostics, hover types, and definitions under conflicting %s declarations',
+    order => {
+      const vueVolarHelpers = `declare global {
+  const __VLS_directiveBindingRestFields: { instance: null; oldValue: null; value: undefined; modifiers: any; dir: any };
+  var __VLS_PROPS_FALLBACK: Record<string, unknown>;
+  type __VLS_WithComponent<
+    N0 extends string,
+    LocalComponents,
+    GlobalComponents,
+    Self,
+    Strict extends boolean,
+    N1 extends string,
+    N2 extends string = N1,
+    N3 extends string = N1,
+  > = N1 extends keyof LocalComponents
+    ? { [K in N0]: LocalComponents[N1] }
+    : Strict extends true
+      ? {}
+      : { [K in N0]: new (...args: any) => Record<string, any> };
+  type __VLS_FunctionalComponent<T, P = {}> = (
+    props: (T extends { $props: infer Props } ? Props : {}) & P,
+    ctx?: any,
+  ) => { __ctx?: { props?: typeof props; expose?: (exposed: T) => void } };
+  type __VLS_ResolveDirectives<T, Searched extends Record<string, string[]>> = {
+    [N in keyof Searched]: T[keyof T];
+  };
+  function __VLS_asFunctionalDirective<T, ObjectDirective>(dir: T, od: ObjectDirective): T;
+  function __VLS_asFunctionalSlot<S>(slot: S): S;
+  function __VLS_functionalComponentArgsRest<T extends (...args: any) => any>(t: T): any[];
+  type __VLS_PrettifyGlobal<T> = { [K in keyof T]: T[K] } & {};
+  type __VLS_IsFunction<T, K> = K extends keyof T ? true : false;
+  type __VLS_ResolveEmits<Comp, Emits, TypeEmits = {}, NormalizedEmits = {}> = TypeEmits & NormalizedEmits;
+}
+
+export {};
+`
+      const childSource = `<template>
+  <view>{{ label }}</view>
+</template>
+<script lang="ts">
+import { createComponent } from '@mpxjs/core'
+
+createComponent({
+  properties: {
+    label: {
+      type: String,
+      value: 'default',
+    },
+  },
+  methods: {
+    focusInput(id: number) {
+      return id
+    },
+  },
+})
+</script>
+<script type="application/json">{"component":true}</script>
+`
+      const parentSource = `<template>
+  <child wx:ref="child" label="ok" />
+  <child label="{{ 123 }}" />
+</template>
+<script setup lang="ts">
+const { refs } = useContext()
+const ok = refs.child?.focusInput(1)
+const bad = refs.child?.focusInput('bad')
+defineExpose({ ok, bad })
+</script>
+<script type="application/json">{"usingComponents":{"child":"./child.mpx"}}</script>
+`
+      const { root, write } = setupTempWorkspace({
+        'child.mpx': childSource,
+        'parent.mpx': parentSource,
+      })
+      const helpersFile = write('vue-volar-helpers.d.ts', vueVolarHelpers)
+
+      let service: TestLanguageService | undefined
+      try {
+        const entryFirst = write(
+          'entry-order.ts',
+          `import './parent.mpx'\nimport './vue-volar-helpers'\n`,
+        )
+        const extraRoots =
+          order === 'Vue helpers before Mpx' ? [helpersFile] : [entryFirst]
+        service = createTestLanguageService(root, extraRoots)
+        const parentFile = service.file('parent.mpx')
+        const childFile = service.file('child.mpx')
+
+        const diagnostics = [
+          ...service.proxyLanguageService.getSyntacticDiagnostics(parentFile),
+          ...service.proxyLanguageService.getSemanticDiagnostics(parentFile),
+        ]
+        const codes = diagnostics.map(d => d.code)
+        expect(codes).toContain(2322)
+        expect(codes).toContain(2345)
+
+        const labelPos = parentSource.indexOf('label="{{ 123 }}"')
+        const labelHover = service.proxyLanguageService.getQuickInfoAtPosition(
+          parentFile,
+          labelPos,
+        )
+        expect(ts.displayPartsToString(labelHover?.displayParts)).toBe(
+          '(property) label?: string | undefined',
+        )
+
+        const tagPos =
+          parentSource.indexOf('<child label="{{ 123 }}"') + '<'.length
+        const tagHover = service.proxyLanguageService.getQuickInfoAtPosition(
+          parentFile,
+          tagPos,
+        )
+        expect(ts.displayPartsToString(tagHover?.displayParts)).toBe(
+          '(property) child: __VLS_SelfComponent',
+        )
+
+        const focusPos = parentSource.indexOf('focusInput(1)')
+        const focusHover = service.proxyLanguageService.getQuickInfoAtPosition(
+          parentFile,
+          focusPos,
+        )
+        expect(ts.displayPartsToString(focusHover?.displayParts)).toContain(
+          '(method) focusInput(id: number): number',
+        )
+
+        const focusDefs = service.proxyLanguageService.getDefinitionAtPosition(
+          parentFile,
+          focusPos,
+        )
+        expect(focusDefs).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ fileName: childFile }),
+          ]),
+        )
+        const labelDefs = service.proxyLanguageService.getDefinitionAtPosition(
+          parentFile,
+          labelPos,
+        )
+        expect(labelDefs).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ fileName: childFile }),
+          ]),
+        )
+      } finally {
+        service?.dispose()
+        fs.rmSync(root, { recursive: true, force: true })
+      }
+    },
+  )
+
+  it('rewrites user component data fields prefixed with __MPX_VLS_ in template interpolations', () => {
+    const pageSource = `<template>
+  <view>{{ __MPX_VLS_status }}</view>
+</template>
+<script lang="ts">
+import { createComponent } from '@mpxjs/core'
+
+createComponent({
+  data: {
+    __MPX_VLS_status: 'ready',
+  },
+})
+</script>
+<script type="application/json">{"component":true}</script>
+`
+    const { root } = setupTempWorkspace({
+      'page.mpx': pageSource,
+    })
+
+    let service: TestLanguageService | undefined
+    try {
+      service = createTestLanguageService(root)
+      const pageFile = service.file('page.mpx')
+
+      expect(service.getServiceScript('page.mpx').code).toContain(
+        '__MPX_ctx.__MPX_VLS_status',
+      )
+      expect(
+        service.proxyLanguageService.getSemanticDiagnostics(pageFile),
+      ).toEqual([])
+
+      const templateUsagePos =
+        pageSource.indexOf('{{ __MPX_VLS_status }}') + '{{ '.length
+      const hover = service.proxyLanguageService.getQuickInfoAtPosition(
+        pageFile,
+        templateUsagePos,
+      )
+      expect(ts.displayPartsToString(hover?.displayParts)).toContain('string')
+
+      const scriptDeclPos = pageSource.indexOf('__MPX_VLS_status:')
+      const defs = service.proxyLanguageService.getDefinitionAtPosition(
+        pageFile,
+        templateUsagePos,
+      )
+      expect(defs).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            fileName: pageFile,
+            textSpan: expect.objectContaining({ start: scriptDeclPos }),
+          }),
+        ]),
+      )
+    } finally {
+      service?.dispose()
+      fs.rmSync(root, { recursive: true, force: true })
+    }
   })
 })
