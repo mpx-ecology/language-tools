@@ -73,7 +73,11 @@ export function collectExtractProps(
               )
               result.set(name.text, {
                 name: name.text,
-                type: typeString.includes('__VLS_') ? 'any' : typeString,
+                type:
+                  typeString.includes('__VLS_') ||
+                  typeString.includes('__MPX_VLS_')
+                    ? 'any'
+                    : typeString,
                 model: false,
               })
             }

@@ -376,6 +376,58 @@ describe.each([
 })
 
 describe('global template-helper coexistence with vue.volar 3.x', () => {
+  const realMpxCoreDir = fs.realpathSync(
+    path.resolve(__dirname, '../node_modules/@mpxjs/core'),
+  )
+  const realMiniTypesDir = fs.realpathSync(
+    path.resolve(__dirname, '../node_modules/miniprogram-api-typings'),
+  )
+
+  function setupTempWorkspace(files: Record<string, string>) {
+    const root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'mpx-volar-global-coexist-')),
+    )
+    const write = (rel: string, content: string) => {
+      const target = path.join(root, rel)
+      fs.mkdirSync(path.dirname(target), { recursive: true })
+      fs.writeFileSync(target, content)
+      return target
+    }
+    for (const [rel, content] of Object.entries(files)) {
+      write(rel, content)
+    }
+    write(
+      'tsconfig.json',
+      JSON.stringify({
+        compilerOptions: {
+          target: 'ES2022',
+          module: 'ESNext',
+          moduleResolution: 'node',
+          strict: true,
+          noEmit: true,
+          skipLibCheck: true,
+        },
+        mpxCompilerOptions: {
+          strictTemplates: true,
+        },
+        include: ['*.mpx'],
+      }),
+    )
+    const nodeModules = path.join(root, 'node_modules')
+    fs.mkdirSync(path.join(nodeModules, '@mpxjs'), { recursive: true })
+    fs.symlinkSync(
+      realMpxCoreDir,
+      path.join(nodeModules, '@mpxjs', 'core'),
+      'dir',
+    )
+    fs.symlinkSync(
+      realMiniTypesDir,
+      path.join(nodeModules, 'miniprogram-api-typings'),
+      'dir',
+    )
+    return { root, write }
+  }
+
   it('namespaces every declare global __VLS_* helper under __MPX_VLS_*', () => {
     const text = generateGlobalTypes(getDefaultCompilerOptions())
     const globalBlock = text.match(/declare global \{([\s\S]*?)\n\}/)
@@ -392,15 +444,6 @@ describe('global template-helper coexistence with vue.volar 3.x', () => {
   it.each(['Vue helpers before Mpx', 'Mpx before Vue helpers'] as const)(
     'preserves child prop diagnostics, hover types, and definitions under conflicting %s declarations',
     order => {
-      const root = fs.realpathSync(
-        fs.mkdtempSync(path.join(os.tmpdir(), 'mpx-volar-global-coexist-')),
-      )
-      const realMpxCoreDir = fs.realpathSync(
-        path.resolve(__dirname, '../node_modules/@mpxjs/core'),
-      )
-      const realMiniTypesDir = fs.realpathSync(
-        path.resolve(__dirname, '../node_modules/miniprogram-api-typings'),
-      )
       const vueVolarHelpers = `declare global {
   const __VLS_directiveBindingRestFields: { instance: null; oldValue: null; value: undefined; modifiers: any; dir: any };
   var __VLS_PROPS_FALLBACK: Record<string, unknown>;
@@ -469,44 +512,11 @@ defineExpose({ ok, bad })
 </script>
 <script type="application/json">{"usingComponents":{"child":"./child.mpx"}}</script>
 `
-      const write = (rel: string, content: string) => {
-        const target = path.join(root, rel)
-        fs.mkdirSync(path.dirname(target), { recursive: true })
-        fs.writeFileSync(target, content)
-        return target
-      }
+      const { root, write } = setupTempWorkspace({
+        'child.mpx': childSource,
+        'parent.mpx': parentSource,
+      })
       const helpersFile = write('vue-volar-helpers.d.ts', vueVolarHelpers)
-      write('child.mpx', childSource)
-      write('parent.mpx', parentSource)
-      write(
-        'tsconfig.json',
-        JSON.stringify({
-          compilerOptions: {
-            target: 'ES2022',
-            module: 'ESNext',
-            moduleResolution: 'node',
-            strict: true,
-            noEmit: true,
-            skipLibCheck: true,
-          },
-          mpxCompilerOptions: {
-            strictTemplates: true,
-          },
-          include: ['*.mpx'],
-        }),
-      )
-      const nodeModules = path.join(root, 'node_modules')
-      fs.mkdirSync(path.join(nodeModules, '@mpxjs'), { recursive: true })
-      fs.symlinkSync(
-        realMpxCoreDir,
-        path.join(nodeModules, '@mpxjs', 'core'),
-        'dir',
-      )
-      fs.symlinkSync(
-        realMiniTypesDir,
-        path.join(nodeModules, 'miniprogram-api-typings'),
-        'dir',
-      )
 
       let service: TestLanguageService | undefined
       try {
@@ -580,4 +590,62 @@ defineExpose({ ok, bad })
       }
     },
   )
+
+  it('rewrites user component data fields prefixed with __MPX_VLS_ in template interpolations', () => {
+    const pageSource = `<template>
+  <view>{{ __MPX_VLS_status }}</view>
+</template>
+<script lang="ts">
+import { createComponent } from '@mpxjs/core'
+
+createComponent({
+  data: {
+    __MPX_VLS_status: 'ready',
+  },
+})
+</script>
+<script type="application/json">{"component":true}</script>
+`
+    const { root } = setupTempWorkspace({
+      'page.mpx': pageSource,
+    })
+
+    let service: TestLanguageService | undefined
+    try {
+      service = createTestLanguageService(root)
+      const pageFile = service.file('page.mpx')
+
+      expect(service.getServiceScript('page.mpx').code).toContain(
+        '__MPX_ctx.__MPX_VLS_status',
+      )
+      expect(
+        service.proxyLanguageService.getSemanticDiagnostics(pageFile),
+      ).toEqual([])
+
+      const templateUsagePos =
+        pageSource.indexOf('{{ __MPX_VLS_status }}') + '{{ '.length
+      const hover = service.proxyLanguageService.getQuickInfoAtPosition(
+        pageFile,
+        templateUsagePos,
+      )
+      expect(ts.displayPartsToString(hover?.displayParts)).toContain('string')
+
+      const scriptDeclPos = pageSource.indexOf('__MPX_VLS_status:')
+      const defs = service.proxyLanguageService.getDefinitionAtPosition(
+        pageFile,
+        templateUsagePos,
+      )
+      expect(defs).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            fileName: pageFile,
+            textSpan: expect.objectContaining({ start: scriptDeclPos }),
+          }),
+        ]),
+      )
+    } finally {
+      service?.dispose()
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
 })

@@ -500,7 +500,6 @@ function shouldIdentifierSkipped(
         isLiteralWhitelisted(text) ||
         text === 'require' ||
         text.startsWith('__VLS_') ||
-        text.startsWith('__MPX_VLS_') ||
         destructuredPropNames?.has(text) ||
         templateGlobalDefs.includes(text)))
   )

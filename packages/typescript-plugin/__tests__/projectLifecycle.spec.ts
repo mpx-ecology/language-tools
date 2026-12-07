@@ -366,7 +366,7 @@ void row
           ),
         ).toBe(true)
 
-        // 6. Completions filter internal __MPX_VLS_* and __VLS_* helpers.
+        // 6. Completions filter internal __MPX_VLS_* and __VLS_* helpers while keeping real entries.
         const completionRes = env.send<ts.server.protocol.CompletionInfo>(
           'completionInfo',
           {
@@ -374,8 +374,17 @@ void row
             ...env.lineCol(pageSource, 'const row: Row', 0),
           },
         )
+        expect(completionRes.entries.some(entry => entry.name === 'refs')).toBe(
+          true,
+        )
         expect(
-          completionRes.entries.some(entry => entry.name.includes('__VLS_')),
+          completionRes.entries.some(
+            entry =>
+              entry.name.includes('__VLS_') ||
+              entry.name.includes('__MPX_VLS_') ||
+              entry.labelDetails?.description?.includes('__VLS_') ||
+              entry.labelDetails?.description?.includes('__MPX_VLS_'),
+          ),
         ).toBe(false)
       } finally {
         env.dispose()
