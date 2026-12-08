@@ -25,7 +25,7 @@ export function create(ts: typeof import('typescript')): LanguageServicePlugin {
   return {
     name: 'mpx-json-config',
     capabilities: {
-      completionProvider: { triggerCharacters: [':', '"', "'"] },
+      completionProvider: { triggerCharacters: [':', '"', "'", '`'] },
       hoverProvider: true,
       diagnosticProvider: {
         interFileDependencies: false,
@@ -110,33 +110,37 @@ export function create(ts: typeof import('typescript')): LanguageServicePlugin {
             const schema = propertySchema(key(property.name))
             if (!schema) return
             const value = property.initializer
+            const hasValue = value.getWidth(data.ast) > 0
             // Never offer schema values in a function call or member expression.
-            if (
-              value.getWidth(data.ast) &&
-              literalType(ts, value) === undefined
-            )
-              return
+            if (hasValue && literalType(ts, value) === undefined) return
+            const start = hasValue ? value.getStart(data.ast) : offset
+            let end = hasValue ? value.end : offset
+            if (ts.isStringLiteralLike(value) && value.isUnterminated) {
+              // The parser can absorb the next property or closing brace into the literal.
+              const [partial] = data.ast.text
+                .slice(start + 1, end)
+                .split(/[,}\]\r\n]/, 1)
+              end = start + 1 + partial.trimEnd().length
+              if (offset > end) return
+            }
+            const editRange = range(start, end)
+            const quote = hasValue ? data.ast.text[start] : undefined
             const values =
               schema.type === 'boolean' ? [true, false] : (schema.enum ?? [])
             return {
               isIncomplete: false,
-              items: values.map(candidate => ({
-                label: JSON.stringify(candidate),
-                kind: CompletionItemKind.Value,
-                textEdit: {
-                  range: range(
-                    value.getWidth(data.ast)
-                      ? value.getStart(data.ast)
-                      : offset,
-                    value.getWidth(data.ast) ? value.end : offset,
-                  ),
-                  newText: JSON.stringify(candidate),
-                },
-                documentation: {
-                  kind: MarkupKind.Markdown,
-                  value: schema.markdownDescription,
-                },
-              })),
+              items: values.map(candidate => {
+                const label = formatCompletionValue(candidate, quote)
+                return {
+                  label,
+                  kind: CompletionItemKind.Value,
+                  textEdit: { range: editRange, newText: label },
+                  documentation: {
+                    kind: MarkupKind.Markdown,
+                    value: schema.markdownDescription,
+                  },
+                }
+              }),
             }
           }
           if (
@@ -238,6 +242,17 @@ export function create(ts: typeof import('typescript')): LanguageServicePlugin {
       }
     },
   }
+}
+
+function formatCompletionValue(value: unknown, quote: string | undefined) {
+  const json = JSON.stringify(value)
+  if (typeof value !== 'string' || (quote !== "'" && quote !== '`')) return json
+  const content = json.slice(1, -1).replaceAll('\\"', '"')
+  const escaped =
+    quote === "'"
+      ? content.replaceAll("'", "\\'")
+      : content.replace(/`|\$\{/g, '\\$&')
+  return quote + escaped + quote
 }
 
 function key(name: ts.PropertyName): string {

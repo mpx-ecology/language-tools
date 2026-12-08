@@ -33,7 +33,31 @@ export function create(
         : {}),
     },
     create(context) {
-      const instance = base.create(context)
+      const instance = base.create({
+        ...context,
+        env: {
+          ...context.env,
+          // Exclude generated modules when TS selects import sources, including
+          // when it resolves a single edit for multiple missing imports.
+          async getConfiguration<T>(section: string, scopeUri?: string) {
+            if (section !== 'javascript' && section !== 'typescript')
+              return context.env.getConfiguration?.<T>(section, scopeUri)
+            const config = await context.env.getConfiguration?.<{
+              preferences?: { autoImportFileExcludePatterns?: string[] }
+            }>(section, scopeUri)
+            return {
+              ...config,
+              preferences: {
+                ...config?.preferences,
+                autoImportFileExcludePatterns: [
+                  ...(config?.preferences?.autoImportFileExcludePatterns ?? []),
+                  '**/*.__json.cjs',
+                ],
+              },
+            } as T
+          },
+        },
+      })
       function jsonDocument<Args extends unknown[], Result>(
         provider:
           | ((document: TextDocument, ...args: Args) => Result)

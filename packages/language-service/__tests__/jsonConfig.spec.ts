@@ -1,5 +1,5 @@
 import * as ts from 'typescript'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   createLanguage,
   createLanguageService,
@@ -13,6 +13,7 @@ import type { TextEdit } from 'vscode-languageserver-protocol'
 import { TextDocument } from 'vscode-languageserver-textdocument'
 import { URI } from 'vscode-uri'
 import { createMpxLanguageServicePlugins } from '../src'
+import mpxJsonSchema from '../src/data/mpxJsonSchema'
 
 function setup(
   content: string,
@@ -128,7 +129,81 @@ describe('dynamic JSON config schema guidance', () => {
   })
 
   it.each([
-    ["module.exports = { navigationBarTextStyle: 'bl|' }", '"black"'],
+    ["'bl|'", "'black'", ' }'],
+    ['"bl|"', '"black"', ' }'],
+    ['`bl|`', '`black`', ' }'],
+    ["'bl|", "'black'", ' }'],
+    ["'b|l", "'black'", ' }'],
+    ['"bl|', '"black"', ', component: true }'],
+    ['`bl|', '`black`', '\r\n}'],
+    ['|', '"black"', ' }'],
+  ])('replaces %s with %s and preserves %j', async (value, label, tail) => {
+    const before = 'module.exports = { navigationBarTextStyle: '
+    const p = setup(before + value + tail)
+    try {
+      const { items } = await p.service.getCompletionItems(p.uri, p.position)
+      const item = items.find(item => item.label === label)!
+      expect(item).toBeDefined()
+      const edit = item.textEdit as TextEdit
+      expect(edit.newText).toBe(label)
+      expect(p.document.getText(edit.range)).toBe(value.replace('|', ''))
+      const prefix = p.document.getText({
+        start: edit.range.start,
+        end: p.position,
+      })
+      expect(prefix).toBe(value.split('|')[0])
+      expect((item.filterText ?? item.label).startsWith(prefix)).toBe(true)
+      expect(TextDocument.applyEdits(p.document, [edit])).toBe(
+        `<script name="json">\n${before}${label}${tail}\n</script>`,
+      )
+    } finally {
+      p.service.dispose()
+    }
+  })
+
+  it.each(["'", '`'])(
+    'escapes delimiters and template interpolation in %s completions',
+    async quote => {
+      const candidate = 'a\'"\\` ${value}\n'
+      vi.spyOn(
+        mpxJsonSchema.properties.navigationBarTextStyle,
+        'enum',
+        'get',
+      ).mockReturnValue([candidate])
+      const p = setup(
+        `module.exports = { navigationBarTextStyle: ${quote}|${quote} }`,
+      )
+      try {
+        const { items } = await p.service.getCompletionItems(
+          p.uri,
+          p.position,
+          {
+            triggerKind: 2,
+            triggerCharacter: quote,
+          },
+        )
+        const item = items.find(item => item.label.startsWith(quote))!
+        expect(item.textEdit?.newText).toBe(item.label)
+        const scanner = ts.createScanner(
+          ts.ScriptTarget.Latest,
+          true,
+          ts.LanguageVariant.Standard,
+          item.label,
+        )
+        expect(scanner.scan()).toBe(
+          quote === "'"
+            ? ts.SyntaxKind.StringLiteral
+            : ts.SyntaxKind.NoSubstitutionTemplateLiteral,
+        )
+        expect(scanner.getTokenValue()).toBe(candidate)
+        expect(scanner.scan()).toBe(ts.SyntaxKind.EndOfFileToken)
+      } finally {
+        p.service.dispose()
+      }
+    },
+  )
+
+  it.each([
     ['module.exports = { component: | }', 'true'],
     ['module.exports = { component: | }', 'false'],
   ])('replaces a static value with %s / %s', async (text, label) => {
