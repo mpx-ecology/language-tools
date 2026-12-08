@@ -72,6 +72,14 @@ const defaultValueReadFeatures: MpxCodeInformation = {
   },
 }
 
+const defaultExportCheckFeatures: MpxCodeInformation = {
+  verification: {
+    // Preserve verbatimModuleSyntax/isolatedModules diagnostics for bare
+    // default export references while suppressing TS2528 against __VLS_self.
+    shouldReport: (_source, code) => [1284, 1285, 1292].includes(Number(code)),
+  },
+}
+
 function getUnusedScriptName(options: ScriptCodegenOptions, name: string) {
   const used = new Set<string>()
   for (const block of [options.sfc.script, options.sfc.scriptSetup]) {
@@ -234,8 +242,27 @@ export function* generateScript(
     yield* generateTemplate(options, ctx)
     yield* generateComponentSelf(options)
   }
-  if (!options.scriptRanges?.conflictingDefaults)
+  if (!options.scriptRanges?.conflictingDefaults) {
     yield `export default __VLS_self${endOfLine}`
+    if (
+      options.sfc.script &&
+      options.scriptRanges?.defaultExport &&
+      (options.compilerOptions.verbatimModuleSyntax ||
+        options.compilerOptions.isolatedModules)
+    ) {
+      for (const range of options.scriptRanges.defaultExport.ranges) {
+        if (range.kind !== 'aliasReference') continue
+        yield 'export default '
+        yield generateSfcBlockSection(
+          options.sfc.script,
+          range.start,
+          range.end,
+          defaultExportCheckFeatures,
+        )
+        yield endOfLine
+      }
+    }
+  }
 
   yield* ctx.localTypes.generate([...ctx.localTypes.getUsedNames()])
   if (options.appendGlobalTypes) {
@@ -283,7 +310,15 @@ function* generateScriptBlockSection(
         yield ` ${name}`
         break
       case 'exportName':
-        yield ` ${name} `
+        yield ' '
+        yield* wrapWith(
+          range.start,
+          range.end,
+          script.name,
+          codeFeatures.verification,
+          name,
+        )
+        yield ' '
         break
       case 'defaultModifier':
       case 'modifier':

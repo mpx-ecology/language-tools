@@ -9,17 +9,13 @@ type DefaultExportRange = TextRange &
   (
     | { kind: 'assignment'; expression: TextRange }
     | { kind: 'defaultModifier'; localName: string }
+    | { kind: 'modifier'; functionName?: string }
     | {
         kind: 'exportName'
         statement: TextRange
       }
     | {
-        kind:
-          | 'modifier'
-          | 'anonymousName'
-          | 'shorthand'
-          | 'aliasStart'
-          | 'aliasReference'
+        kind: 'anonymousName' | 'shorthand' | 'aliasStart' | 'aliasReference'
       }
   )
 
@@ -45,6 +41,7 @@ export function parseScriptRanges(
     | undefined
   let conflictingDefaults = false
   let valueDeclaration: ts.FunctionDeclaration | ts.ClassDeclaration | undefined
+  let nonDefaultFunctionNames: Set<string> | undefined
 
   ts.forEachChild(ast, raw => {
     collectDefaultExport(raw)
@@ -68,6 +65,19 @@ export function parseScriptRanges(
       }
     }
   })
+
+  if (defaultExport && !conflictingDefaults && nonDefaultFunctionNames) {
+    // Keep `export` on default-exported function overloads whenever the
+    // overload set contains non-default signatures or implementations,
+    // preserving valid mixed `export`/`export default` sets and TS2383 on
+    // genuinely inconsistent sets.
+    defaultExport.ranges = defaultExport.ranges.filter(
+      range =>
+        range.kind !== 'modifier' ||
+        !range.functionName ||
+        !nonDefaultFunctionNames!.has(range.functionName),
+    )
+  }
 
   return {
     createComponentObj,
@@ -96,7 +106,7 @@ export function parseScriptRanges(
         .find(n => n.kind === ts.SyntaxKind.DefaultKeyword)!
       const ranges = recordDefaultExport()
       const id = node.expression
-      if (ts.isIdentifier(id) && !ts.getJSDocType(node)) {
+      if (ts.isIdentifier(id) && id.text.length > 0 && !ts.getJSDocType(node)) {
         // Bare default references can name either a value or a type.
         ranges.push(
           { ..._getStartEnd(keyword), kind: 'aliasStart' },
@@ -120,7 +130,12 @@ export function parseScriptRanges(
       const exported = node.modifiers?.find(
         m => m.kind === ts.SyntaxKind.ExportKeyword,
       )
-      if (!keyword || !exported) return
+      if (!keyword || !exported) {
+        if (ts.isFunctionDeclaration(node) && node.name) {
+          ;(nonDefaultFunctionNames ??= new Set()).add(node.name.text)
+        }
+        return
+      }
       if (!ts.isInterfaceDeclaration(node)) {
         // A function overload sequence may have a single, final implementation.
         // Interfaces can merge with a function, class or another interface.
@@ -141,7 +156,13 @@ export function parseScriptRanges(
       )
       if (node.name) {
         // Keep the original declaration and its overloads in module scope.
-        ranges.push({ ..._getStartEnd(exported), kind: 'modifier' })
+        ranges.push({
+          ..._getStartEnd(exported),
+          kind: 'modifier',
+          functionName: ts.isFunctionDeclaration(node)
+            ? node.name.text
+            : undefined,
+        })
       }
       ranges.push(
         node.name

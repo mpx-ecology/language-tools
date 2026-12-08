@@ -1,3 +1,5 @@
+import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import * as ts from 'typescript'
 import { afterAll, beforeAll, expect, it } from 'vitest'
@@ -361,4 +363,220 @@ it('maps an unfinished expression to the inline closing tag', () => {
   ).toMatchObject([
     { code: 1109, start: source.indexOf('</script>'), length: 0 },
   ])
+})
+
+it.each([
+  ['<script lang="ts">export default ;</script>', ';', 1],
+  ['<script lang="ts">export default</script>', '</script>', 0],
+] as const)(
+  'maps a missing default export expression on %s',
+  (source, token, length) => {
+    service.updateFile(fixture, source)
+    expect(
+      service.proxyLanguageService.getSyntacticDiagnostics(file),
+    ).toMatchObject([{ code: 1109, start: source.indexOf(token), length }])
+  },
+)
+
+it.each([
+  'export function f(x: number): number;\nexport default function f(x: number) { return x }',
+  'export default function f(x: number): number;\nexport function f(x: number) { return x }',
+  'export default function f(x: number): number;\nexport function f(x: string): string;\nexport default function f(x: number | string) { return x }',
+])('preserves valid mixed export overload set %s', script => {
+  service.updateFile(fixture, `<script lang="ts">${script}</script>`)
+  expect(diagnostics()).toEqual([])
+})
+
+it.each([
+  'function f(x: number): number;\nexport default function f(x: number) { return x }',
+  'export default function f(x: number): number;\nfunction f(x: number) { return x }',
+])('preserves TS2383 on inconsistent overload set %s', script => {
+  service.updateFile(fixture, `<script lang="ts">${script}</script>`)
+  expect(diagnostics().map(d => d.code)).toContain(2383)
+})
+
+it('does not expose named export f for pure export default overloads', () => {
+  service.updateFile(
+    fixture,
+    '<script lang="ts">export default function f(x: number): number;\nexport default function f(x: number) { return x }</script>',
+  )
+  expect(diagnostics()).toEqual([])
+  const program = service.languageService.getProgram()!
+  const checker = program.getTypeChecker()
+  const ast = program.getSourceFile(file)!
+  const exports = checker
+    .getExportsOfModule(checker.getSymbolAtLocation(ast)!)
+    .map(s => s.name)
+  expect(exports).not.toContain('f')
+})
+
+it.each([
+  'type Foo = {}; export default Foo',
+  'type Foo = {}; export { Foo as default }',
+])('accepts %s when verbatimModuleSyntax is disabled', script => {
+  service.updateFile(fixture, `<script lang="ts">${script}</script>`)
+  expect(diagnostics()).toEqual([])
+})
+
+it('preserves verbatimModuleSyntax diagnostics and navigation for default exports', () => {
+  const dir = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'mpx-script-codegen-vms-')),
+  )
+  try {
+    fs.writeFileSync(
+      path.join(dir, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: {
+          strict: true,
+          allowJs: true,
+          checkJs: true,
+          noEmit: true,
+          module: 'esnext',
+          moduleResolution: 'bundler',
+          verbatimModuleSyntax: true,
+        },
+        include: ['**/*'],
+      }),
+    )
+    fs.writeFileSync(
+      path.join(dir, 'types.ts'),
+      'export type ImportedType = { a: number };\nexport const importedVal = 1;\n',
+    )
+    fs.writeFileSync(
+      path.join(dir, fixture),
+      '<script lang="ts">export default {}</script>',
+    )
+    const vmsService = createTestLanguageService(dir, [
+      path.resolve(__dirname, '../node_modules/@mpxjs/core/@types/index.d.ts'),
+      path.join(dir, 'types.ts'),
+    ])
+    try {
+      const vmsFile = vmsService.file(fixture)
+      const vmsDiags = () =>
+        [
+          ...vmsService.proxyLanguageService.getSyntacticDiagnostics(vmsFile),
+          ...vmsService.proxyLanguageService.getSemanticDiagnostics(vmsFile),
+        ].map(({ code, start, length }) => ({ code, start, length }))
+
+      const typeSource =
+        '<script lang="ts">type Foo = {}; export default Foo</script>'
+      vmsService.updateFile(fixture, typeSource)
+      expect(vmsDiags()).toEqual([
+        { code: 1284, start: typeSource.lastIndexOf('Foo'), length: 3 },
+      ])
+      expect(
+        ts.displayPartsToString(
+          vmsService.proxyLanguageService.getQuickInfoAtPosition(
+            vmsFile,
+            typeSource.lastIndexOf('Foo'),
+          )?.displayParts,
+        ),
+      ).toContain('type Foo = {}')
+      expect(
+        vmsService.proxyLanguageService.getDefinitionAtPosition(
+          vmsFile,
+          typeSource.lastIndexOf('Foo'),
+        ),
+      ).toContainEqual(
+        expect.objectContaining({
+          fileName: vmsFile,
+          textSpan: { start: typeSource.indexOf('Foo'), length: 3 },
+        }),
+      )
+
+      const combinedTypeSource =
+        '<script lang="ts">type Foo = {}; export default Foo</script><script setup lang="ts">defineExpose({ msg: \'ok\' })</script>'
+      vmsService.updateFile(fixture, combinedTypeSource)
+      expect(vmsDiags()).toEqual([
+        { code: 1284, start: combinedTypeSource.lastIndexOf('Foo'), length: 3 },
+      ])
+      const vmsProgram = vmsService.languageService.getProgram()!
+      const vmsChecker = vmsProgram.getTypeChecker()
+      const vmsAst = vmsProgram.getSourceFile(vmsFile)!
+      const defaultSym = vmsChecker
+        .getExportsOfModule(vmsChecker.getSymbolAtLocation(vmsAst)!)
+        .find(s => s.name === 'default')!
+      const instance = vmsChecker
+        .getTypeOfSymbolAtLocation(defaultSym, vmsAst)
+        .getConstructSignatures()[0]
+        ?.getReturnType()
+      expect(instance?.getProperty('msg')).toBeDefined()
+
+      const ifaceSource =
+        '<script lang="ts">interface Foo {}; export default Foo</script>'
+      vmsService.updateFile(fixture, ifaceSource)
+      expect(vmsDiags()).toEqual([
+        { code: 1284, start: ifaceSource.lastIndexOf('Foo'), length: 3 },
+      ])
+
+      const nsSource =
+        '<script lang="ts">namespace Types { export type Prop = number }; export default Types</script>'
+      vmsService.updateFile(fixture, nsSource)
+      expect(vmsDiags()).toEqual([
+        { code: 1284, start: nsSource.lastIndexOf('Types'), length: 5 },
+      ])
+
+      const importTypeSource =
+        '<script lang="ts">import type { ImportedType } from \'./types\'; export default ImportedType</script>'
+      vmsService.updateFile(fixture, importTypeSource)
+      expect(vmsDiags().map(d => d.code)).toEqual(
+        expect.arrayContaining([1284, 1292]),
+      )
+
+      const importValSource =
+        '<script lang="ts">import type { importedVal } from \'./types\'; export default importedVal</script>'
+      vmsService.updateFile(fixture, importValSource)
+      expect(vmsDiags()).toEqual([
+        {
+          code: 1285,
+          start: importValSource.lastIndexOf('importedVal'),
+          length: 'importedVal'.length,
+        },
+      ])
+
+      const readonlySource =
+        '<script lang="ts">export default Readonly</script>'
+      vmsService.updateFile(fixture, readonlySource)
+      expect(vmsDiags()).toEqual([
+        {
+          code: 1284,
+          start: readonlySource.lastIndexOf('Readonly'),
+          length: 'Readonly'.length,
+        },
+      ])
+
+      const valueSource =
+        '<script lang="ts">const x = 1; export default x</script>'
+      vmsService.updateFile(fixture, valueSource)
+      expect(vmsDiags()).toEqual([])
+      expect(
+        vmsService.proxyLanguageService
+          .findRenameLocations(vmsFile, valueSource.indexOf('x'), false, false)
+          ?.map(r => r.textSpan.start)
+          .sort((a, b) => a - b),
+      ).toEqual([valueSource.indexOf('x'), valueSource.lastIndexOf('x')])
+
+      const aliasSource =
+        '<script lang="ts">type Foo = {}; export { Foo as default }</script>'
+      vmsService.updateFile(fixture, aliasSource)
+      expect(vmsDiags()).toEqual([
+        {
+          code: 1205,
+          start: aliasSource.lastIndexOf('Foo'),
+          length: 'Foo as default'.length,
+        },
+      ])
+
+      const jsTypedefSource =
+        '<script>/** @typedef {{ value: number }} X */\nexport default X</script>'
+      vmsService.updateFile(fixture, jsTypedefSource)
+      expect(vmsDiags()).toEqual([
+        { code: 1284, start: jsTypedefSource.lastIndexOf('X'), length: 1 },
+      ])
+    } finally {
+      vmsService.dispose()
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })
