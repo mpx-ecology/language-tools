@@ -1,3 +1,4 @@
+import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import * as ts from 'typescript'
 import { createLanguageService } from '@volar/language-service'
@@ -19,7 +20,10 @@ it.each([
     true,
     path.join(__dirname, 'fixtures/static-json'),
   )
-  const file = 'component.mpx'
+  // Exercise case-sensitive path lookups even if the temp directory name is all lowercase.
+  mkdirSync(path.join(project.root, 'Components'))
+  await project.write('Components/panel.mpx', project.read('panel.mpx'))
+  const file = 'Components/component.mpx'
   const uri = project.uri(file)
   const source = `<script ${tag}>${newline}${config}${newline}</script>`
   const offset = source.indexOf('./') + 2

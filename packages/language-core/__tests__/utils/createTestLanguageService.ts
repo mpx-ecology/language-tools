@@ -128,6 +128,7 @@ export function createTestLanguageService(
     compilerOptions,
   )
   const host: ts.LanguageServiceHost = {
+    useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
     getScriptFileNames: () => rootFiles,
     getScriptVersion: fileName =>
       `${versions.get(fileName) ?? 0}:${fileOverrides.has(fileName) ? (fileOverrides.get(fileName) ?? 'missing') : '0'}:${associationVersions.get(fileName) ?? 0}`,
