@@ -1,4 +1,5 @@
 import { camelize } from '@mpxjs/language-shared'
+import type * as ts from 'typescript'
 import {
   type ScriptSetupRanges,
   parseBindingRanges,
@@ -150,8 +151,9 @@ function* generateSetupFunction(
       )
     }
   }
+  const isTs = options.lang !== 'js'
   if (scriptSetupRanges.defineExpose) {
-    const { callExp, arg, typeArg } = scriptSetupRanges.defineExpose
+    const { callExp, arg, argNode, typeArg } = scriptSetupRanges.defineExpose
     if (typeArg) {
       setupCodeModifies.push(
         [
@@ -181,7 +183,9 @@ function* generateSetupFunction(
               arg.end,
               codeFeatures.all,
             ),
-            ` as const${endOfLine}`,
+            isTs && getObjectLiteral(options.ts, argNode)
+              ? ` as const${endOfLine}`
+              : endOfLine,
           ],
           callExp.start,
           callExp.start,
@@ -196,7 +200,6 @@ function* generateSetupFunction(
       ])
     }
   }
-  const isTs = options.lang !== 'js'
   for (const { callExp, exp, arg } of scriptSetupRanges.useTemplateRef) {
     const templateRefType = arg
       ? [
@@ -276,6 +279,14 @@ function* generateSetupFunction(
   yield* generateComponentSelf(options)
 }
 
+function getObjectLiteral(
+  ts: typeof import('typescript'),
+  node?: ts.Expression,
+) {
+  while (node && ts.isParenthesizedExpression(node)) node = node.expression
+  return node && ts.isObjectLiteralExpression(node) ? node : undefined
+}
+
 function* generateTemplateProps(
   { ts, templateCodegen }: ScriptCodegenOptions,
   scriptSetup: NonNullable<Sfc['scriptSetup']>,
@@ -283,11 +294,8 @@ function* generateTemplateProps(
 ): Generator<Code, string | undefined> {
   if (!templateCodegen || ranges.defineProps?.typeArg) return
 
-  let argNode = ranges.defineProps?.argNode
-  while (argNode && ts.isParenthesizedExpression(argNode)) {
-    argNode = argNode.expression
-  }
-  if (!argNode || !ts.isObjectLiteralExpression(argNode)) return
+  const argNode = getObjectLiteral(ts, ranges.defineProps?.argNode)
+  if (!argNode) return
 
   const spreads = argNode.properties.filter(ts.isSpreadAssignment)
   if (!spreads.length) return

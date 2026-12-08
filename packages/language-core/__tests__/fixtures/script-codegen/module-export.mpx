@@ -1,0 +1,9 @@
+<template><view /></template>
+<script lang="ts">
+import { createComponent } from '@mpxjs/core'
+
+export const data = 1
+const { data: renamed } = { data }
+export default { data, renamed }
+createComponent({})
+</script>

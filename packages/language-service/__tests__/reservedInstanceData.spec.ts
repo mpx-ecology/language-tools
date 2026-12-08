@@ -416,8 +416,8 @@ defineExpose({ data: localValue })
       'createComponent({ ...{ data: { data: 1 } }, data: { safe: 1 } })',
     ],
     [
-      'local type exports',
-      'export const data = 1; export default { data }; const privateObject = { data }',
+      'module exports and local objects',
+      'export const data = 1; const { data: renamed } = { data }; export default { data, renamed }; const privateObject = { data }; createComponent({})',
     ],
     [
       'safe options',

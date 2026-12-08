@@ -42,6 +42,17 @@ const OptionsComponentCtor = {
   Page: 'DefinePage',
 } as const
 
+const userDefaultExport = '__MPX_VLS_exportDefault'
+const defaultExportReplacements = {
+  assignment: `const ${userDefaultExport} =`,
+  modifier: '',
+  anonymousName: ` ${userDefaultExport}`,
+  exportName: userDefaultExport,
+  shorthand: ` as ${userDefaultExport}`,
+  aliasStart: '{',
+  aliasEnd: ` as ${userDefaultExport} }`,
+}
+
 export function* generateScript(
   options: ScriptCodegenOptions,
 ): Generator<Code, ScriptCodegenContext> {
@@ -85,17 +96,21 @@ export function* generateScript(
   yield* generateJsonComponents(options)
   yield* generateTemplateRefs(options)
   if (options.sfc.script && options.scriptRanges) {
-    const { createComponentObj } = options.scriptRanges
+    const script = options.sfc.script
+    const { createComponentObj, defaultExport } = options.scriptRanges
+    if (defaultExport?.localName) {
+      yield `export${defaultExport.typeOnly ? ' type' : ''} { ${defaultExport.localName} as ${userDefaultExport} }${endOfLine}`
+    }
     const isCreateComponentRawObject =
       createComponentObj &&
-      options.sfc.script.content[createComponentObj.expression.start] === '{'
+      script.content[createComponentObj.expression.start] === '{'
     if (options.sfc.scriptSetup && options.scriptSetupRanges) {
       if (createComponentObj) {
-        yield generateSfcBlockSection(
-          options.sfc.script,
+        yield* generateScriptBlockSection(
+          script,
+          defaultExport,
           0,
           createComponentObj.expression.start,
-          codeFeatures.all,
         )
         yield* generateScriptSetup(
           options,
@@ -103,22 +118,17 @@ export function* generateScript(
           options.sfc.scriptSetup,
           options.scriptSetupRanges,
         )
-        yield generateSfcBlockSection(
-          options.sfc.script,
+        yield* generateScriptBlockSection(
+          script,
+          defaultExport,
           createComponentObj.expression.end,
-          options.sfc.script.content.length,
-          codeFeatures.all,
         )
+        yield newLine
       } else {
-        yield generateSfcBlockSection(
-          options.sfc.script,
-          0,
-          options.sfc.script.content.length,
-          codeFeatures.all,
-        )
+        yield* generateScriptBlockSection(script, defaultExport)
         yield* generateScriptSectionPartiallyEnding(
-          options.sfc.script.name,
-          options.sfc.script.content.length,
+          script.name,
+          script.content.length,
           '#3632/both',
         )
         yield* generateScriptSetup(
@@ -130,17 +140,13 @@ export function* generateScript(
       }
     } else if (createComponentObj && isCreateComponentRawObject) {
       // raw script
-      yield generateSfcBlockSection(
-        options.sfc.script,
-        0,
-        options.sfc.script.content.length,
-        codeFeatures.all,
-      )
+      yield* generateScriptBlockSection(script, defaultExport)
+      yield newLine
       // Capture the source options before applying Mpx's constrained inference.
       // This keeps IDE metadata available if the strict instance collapses.
       yield `const __VLS_rawOptions = __MPX_VLS_CaptureOptions(`
       yield* generateDefineComponent(
-        options.sfc.script,
+        script,
         createComponentObj.expression.start,
         createComponentObj.expression.end,
         {
@@ -154,15 +160,10 @@ export function* generateScript(
       yield `const __VLS_rawProperties = __MPX_VLS_GetRawProperties(__VLS_rawOptions)${endOfLine}`
       yield `const __VLS_templateContext = __MPX_VLS_GetTemplateContext(__VLS_rawOptions)${endOfLine}`
     } else {
-      yield generateSfcBlockSection(
-        options.sfc.script,
-        0,
-        options.sfc.script.content.length,
-        codeFeatures.all,
-      )
+      yield* generateScriptBlockSection(script, defaultExport)
       yield* generateScriptSectionPartiallyEnding(
-        options.sfc.script.name,
-        options.sfc.script.content.length,
+        script.name,
+        script.content.length,
         '#3632/script',
       )
     }
@@ -206,6 +207,23 @@ export function* generateScript(
   return ctx
 }
 
+// Only the export syntax changes. The expression, declaration and other
+// specifiers retain the same source mappings as the rest of the user script.
+function* generateScriptBlockSection(
+  script: NonNullable<Sfc['script']>,
+  defaultExport: ScriptRanges['defaultExport'],
+  start = 0,
+  end = script.content.length,
+): Generator<Code> {
+  for (const range of defaultExport?.ranges ?? []) {
+    if (range.start < start || range.end > end) continue
+    yield generateSfcBlockSection(script, start, range.start, codeFeatures.all)
+    yield defaultExportReplacements[range.kind]
+    start = range.end
+  }
+  yield generateSfcBlockSection(script, start, end, codeFeatures.all)
+}
+
 /**
  * 用 debuggger 作为 script 部分的默认分隔符
  * 可以正常拦截非正常结束部分的报错
@@ -221,6 +239,8 @@ export function* generateScriptSectionPartiallyEnding(
   mark: string,
   delimiter = 'debugger',
 ): Generator<Code> {
+  yield newLine
+  yield ['', source, end, codeFeatures.verification]
   yield delimiter
   yield ['', source, end, codeFeatures.verification]
   yield `/* PartiallyEnd: ${mark} */${newLine}`
