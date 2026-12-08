@@ -66,6 +66,14 @@ export function parseScriptRanges(
     }
   })
 
+  if (
+    defaultExport?.localName &&
+    !conflictingDefaults &&
+    hasMergedDefaultExportConflict(ts, ast, defaultExport.localName)
+  ) {
+    conflictingDefaults = true
+  }
+
   if (defaultExport && !conflictingDefaults && nonDefaultFunctionNames) {
     // Keep `export` on default-exported function overloads whenever the
     // overload set contains non-default signatures or implementations,
@@ -238,4 +246,98 @@ export function parseScriptRanges(
       ctor: 'Component',
     }
   }
+}
+
+const MergedExportValue = 1
+const MergedExportType = 2
+const MergedExportNamespace = 4
+
+function isInstantiatedNamespace(
+  ts: typeof import('typescript'),
+  node: ts.ModuleDeclaration,
+): boolean {
+  if (!node.body) return false
+  if (ts.isModuleDeclaration(node.body)) {
+    return isInstantiatedNamespace(ts, node.body)
+  }
+  if (!ts.isModuleBlock(node.body)) return false
+  return node.body.statements.some(stmt => {
+    if (
+      ts.isInterfaceDeclaration(stmt) ||
+      ts.isTypeAliasDeclaration(stmt) ||
+      ts.isEmptyStatement(stmt)
+    ) {
+      return false
+    }
+    if (ts.isModuleDeclaration(stmt)) {
+      return isInstantiatedNamespace(ts, stmt)
+    }
+    if (ts.isExportDeclaration(stmt)) return !stmt.isTypeOnly
+    if (ts.isImportDeclaration(stmt)) return !stmt.importClause?.isTypeOnly
+    if (ts.isEnumDeclaration(stmt)) {
+      return !stmt.modifiers?.some(m => m.kind === ts.SyntaxKind.ConstKeyword)
+    }
+    return true
+  })
+}
+
+function hasMergedDefaultExportConflict(
+  ts: typeof import('typescript'),
+  ast: ts.SourceFile,
+  name: string,
+): boolean {
+  let triggersMergedCheck = false
+  let defaultSpaces = 0
+  let nonDefaultSpaces = 0
+
+  for (const stmt of ast.statements) {
+    let spaces = 0
+    let triggersCheck = false
+    if (ts.isFunctionDeclaration(stmt) && stmt.name?.text === name) {
+      spaces = MergedExportValue
+    } else if (ts.isClassDeclaration(stmt) && stmt.name?.text === name) {
+      spaces = MergedExportType | MergedExportValue
+      triggersCheck = true
+    } else if (ts.isInterfaceDeclaration(stmt) && stmt.name?.text === name) {
+      spaces = MergedExportType
+      triggersCheck = true
+    } else if (ts.isTypeAliasDeclaration(stmt) && stmt.name?.text === name) {
+      spaces = MergedExportType
+      triggersCheck = true
+    } else if (ts.isEnumDeclaration(stmt) && stmt.name?.text === name) {
+      spaces = MergedExportType | MergedExportValue
+      triggersCheck = true
+    } else if (
+      ts.isModuleDeclaration(stmt) &&
+      ts.isIdentifier(stmt.name) &&
+      stmt.name.text === name
+    ) {
+      spaces = isInstantiatedNamespace(ts, stmt)
+        ? MergedExportNamespace | MergedExportValue
+        : MergedExportNamespace
+      triggersCheck = true
+    } else if (
+      ts.isVariableStatement(stmt) &&
+      stmt.declarationList.declarations.some(
+        decl => ts.isIdentifier(decl.name) && decl.name.text === name,
+      )
+    ) {
+      spaces = MergedExportValue
+      triggersCheck = true
+    }
+
+    if (!spaces) continue
+    if (triggersCheck) triggersMergedCheck = true
+    const modifiers = ts.canHaveModifiers(stmt)
+      ? ts.getModifiers(stmt)
+      : undefined
+    const isDefault = Boolean(
+      modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword) &&
+        modifiers.some(m => m.kind === ts.SyntaxKind.DefaultKeyword),
+    )
+    if (isDefault) defaultSpaces |= spaces
+    else nonDefaultSpaces |= spaces
+  }
+
+  return triggersMergedCheck && (defaultSpaces & nonDefaultSpaces) !== 0
 }

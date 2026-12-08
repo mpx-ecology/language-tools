@@ -251,7 +251,11 @@ export function* generateScript(
         options.compilerOptions.isolatedModules)
     ) {
       for (const range of options.scriptRanges.defaultExport.ranges) {
-        if (range.kind !== 'aliasReference') continue
+        if (
+          range.kind !== 'aliasReference' ||
+          hasPrecedingCommentDirective(options.sfc.script.ast, range.start)
+        )
+          continue
         yield 'export default '
         yield generateSfcBlockSection(
           options.sfc.script,
@@ -409,4 +413,26 @@ export function* generateScriptSectionPartiallyEnding(
   yield delimiter
   yield ['', source, end, codeFeatures.verification]
   yield `/* PartiallyEnd: ${mark} */${newLine}`
+}
+
+function hasPrecedingCommentDirective(ast: ts.SourceFile, pos: number) {
+  const directives = (
+    ast as ts.SourceFile & {
+      commentDirectives?: readonly { range: ts.TextRange }[]
+    }
+  ).commentDirectives
+  if (!directives?.length) return false
+  const directiveLines = new Set(
+    directives.map(d => ast.getLineAndCharacterOfPosition(d.range.end).line),
+  )
+  let line = ast.getLineAndCharacterOfPosition(pos).line - 1
+  while (line >= 0) {
+    if (directiveLines.has(line)) return true
+    const lineStart = ast.getPositionOfLineAndCharacter(line, 0)
+    const lineEnd = ast.getPositionOfLineAndCharacter(line + 1, 0)
+    const lineText = ast.text.slice(lineStart, lineEnd).trim()
+    if (lineText !== '' && !lineText.startsWith('//')) return false
+    line--
+  }
+  return false
 }

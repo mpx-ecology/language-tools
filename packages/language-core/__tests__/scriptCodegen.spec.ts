@@ -519,8 +519,12 @@ it('preserves verbatimModuleSyntax diagnostics and navigation for default export
       const importTypeSource =
         '<script lang="ts">import type { ImportedType } from \'./types\'; export default ImportedType</script>'
       vmsService.updateFile(fixture, importTypeSource)
-      expect(vmsDiags().map(d => d.code)).toEqual(
-        expect.arrayContaining([1284, 1292]),
+      expect(vmsDiags()).toEqual(
+        [1284, 1292].map(code => ({
+          code,
+          start: importTypeSource.lastIndexOf('ImportedType'),
+          length: 'ImportedType'.length,
+        })),
       )
 
       const importValSource =
@@ -573,10 +577,71 @@ it('preserves verbatimModuleSyntax diagnostics and navigation for default export
       expect(vmsDiags()).toEqual([
         { code: 1284, start: jsTypedefSource.lastIndexOf('X'), length: 1 },
       ])
+
+      for (const suppressed of [
+        '<script lang="ts">type Foo = {};\n// @ts-ignore\nexport default Foo</script>',
+        '<script lang="ts">type Foo = {};\n// @ts-expect-error\nexport default Foo</script>',
+        '<script lang="ts">type Foo = {};\n/* @ts-ignore */\nexport default Foo</script>',
+        '<script lang="ts">type Foo = {};\n// @ts-ignore\n// keep\n\nexport default Foo</script>',
+        '<script lang="ts">type Foo = {};\nexport default\n// @ts-ignore\nFoo</script>',
+      ]) {
+        vmsService.updateFile(fixture, suppressed)
+        expect(vmsDiags()).toEqual([])
+      }
+
+      const unsuppressedSource =
+        '<script lang="ts">type Foo = {};\n// @ts-ignore\nexport\ndefault\nFoo</script>'
+      vmsService.updateFile(fixture, unsuppressedSource)
+      expect(vmsDiags()).toEqual([
+        { code: 1284, start: unsuppressedSource.lastIndexOf('Foo'), length: 3 },
+      ])
+
+      const sameLineBlockSource =
+        '<script lang="ts">type Foo = {};\n/* @ts-ignore */ export default Foo</script>'
+      vmsService.updateFile(fixture, sameLineBlockSource)
+      expect(vmsDiags()).toEqual([
+        {
+          code: 1284,
+          start: sameLineBlockSource.lastIndexOf('Foo'),
+          length: 3,
+        },
+      ])
+
+      const unusedExpectSource =
+        '<script lang="ts">const x = 1;\n// @ts-expect-error\nexport default x</script>'
+      vmsService.updateFile(fixture, unusedExpectSource)
+      expect(vmsDiags()).toEqual([
+        {
+          code: 2578,
+          start: unusedExpectSource.indexOf('// @ts-expect-error'),
+          length: '// @ts-expect-error'.length,
+        },
+      ])
     } finally {
       vmsService.dispose()
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+it.each([
+  'export default function f(x: number): number;\nexport function f(x: number) { return x }\nexport namespace f { export const y = 1 }',
+  'export function f(x: number): number;\nexport default function f(x: number) { return x }\nexport namespace f { export const y = 1 }',
+  'export default function f(x: number): number;\nexport function f(x: number) { return x }\nnamespace f { export type T = number }',
+  'export default function f() {}\nexport namespace f { export const y = 1 }',
+  'export default class C {}\nexport namespace C { export const y = 1 }',
+  'export default interface I { a: number }\nexport interface I { b: string }',
+])('preserves TS2652 on merged default declaration %s', script => {
+  service.updateFile(fixture, `<script lang="ts">${script}</script>`)
+  expect(diagnostics().map(d => d.code)).toContain(2652)
+})
+
+it.each([
+  'export default function f() {}\nnamespace f { export type T = number }',
+  'export default class C {}\nnamespace C { export type T = number }',
+  'export default function f() {}\nexport interface f { b: string }',
+])('allows valid non-conflicting merged declaration %s', script => {
+  service.updateFile(fixture, `<script lang="ts">${script}</script>`)
+  expect(diagnostics()).toEqual([])
 })
