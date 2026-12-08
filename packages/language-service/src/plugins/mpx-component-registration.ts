@@ -1,8 +1,9 @@
 import type * as ts from 'typescript'
 import type { IRequests } from '@mpxjs/typescript-plugin/src/requests'
-import type {
-  LanguageServiceContext,
-  LanguageServicePlugin,
+import {
+  FileType,
+  type LanguageServiceContext,
+  type LanguageServicePlugin,
 } from '@volar/language-service'
 import type * as vscode from 'vscode-languageserver-protocol'
 import * as path from 'node:path'
@@ -69,16 +70,13 @@ export function create(
       },
     },
     create(context) {
-      // Cache directory discovery, not document contents. Open snapshots always
-      // win over disk; watched file changes also invalidate in-flight scans.
-      const fileLists = new Map<
-        string,
-        { time: number; files: Promise<URI[]> }
-      >()
-      // The node language server's provider registry caches file: reads and
-      // directory listings, even before this plugin's first discovery.
-      const serverFileSystem = context.env.fs && 'install' in context.env.fs
-      const localFiles = new WeakSet<URI>()
+      // Directory entries can be reused. App boundaries can open, close or
+      // disappear between two requests, even while the listing is cached.
+      let directories = new Map<string, Promise<[string, FileType][]>>()
+      let cacheTime = Date.now()
+      const getOpenDocument = context.project.mpx?.getOpenDocument
+      const stat =
+        context.project.mpx?.stat ?? ((uri: URI) => context.env.fs?.stat(uri))
       const parsed = new Map<
         string,
         { text: string; config: ReturnType<typeof readComponentConfig> }
@@ -87,7 +85,7 @@ export function create(
       let generation = 0
       const invalidate = () => {
         generation++
-        fileLists.clear()
+        directories = new Map()
         parsed.clear()
         completionDocuments.clear()
       }
@@ -109,14 +107,18 @@ export function create(
         parsed.set(uri.toString(), { text, config })
         return config
       }
-      async function read(uri: URI, includeFsFiles = true) {
-        const script = context.language.scripts.get(uri, includeFsFiles)
-        if (script)
-          return script.snapshot.getText(0, script.snapshot.getLength())
-        // Volar's filesystem can also cache readFile/stat until the watcher
-        // fires. Recheck native files while still supporting virtual providers.
-        if (localFiles.has(uri) && !ts.sys.fileExists(uri.fsPath)) return
-        return context.env.fs?.readFile(uri)
+      async function fileType(uri: URI) {
+        try {
+          return (await stat(uri))?.type
+        } catch {
+          return undefined
+        }
+      }
+      async function read(uri: URI) {
+        const open = getOpenDocument?.(uri)
+        if (open) return open.getText()
+        if ((await fileType(uri)) === FileType.File)
+          return context.env.fs?.readFile(uri)
       }
       function sourceDocument(uri: URI) {
         const script = context.language.scripts.get(uri)
@@ -141,6 +143,7 @@ export function create(
           .sort((a, b) => b.path.length - a.path.length)[0]
         if (!workspace || uri.scheme !== 'file') return
         let scope = workspace
+        const missingApps: string[] = []
         let globals = new Map<string, string>()
         let globalReason: string | undefined
         // Stop at the nearest app boundary; never execute app JSON-JS either.
@@ -159,6 +162,7 @@ export function create(
             scope = folder
             break
           }
+          missingApps.push(app.fsPath.replace(/\\/g, '/'))
           if (folder.path === workspace.path) break
         }
         const config = configOf(source.getText(), uri)
@@ -181,12 +185,7 @@ export function create(
             ),
           ),
         ])
-        let cached = fileLists.get(scope.toString())
-        if (!cached || Date.now() - cached.time > 5000) {
-          cached = { time: Date.now(), files: discover(scope) }
-          fileLists.set(scope.toString(), cached)
-        }
-        const files = await cached.files
+        const files = await discover(scope, token)
         const filePaths = new Set(files.map(file => file.path))
         const candidates: Candidate[] = []
         for (const file of files) {
@@ -210,9 +209,7 @@ export function create(
             builtinTags.has(tag)
           )
             continue
-          // Only use editor snapshots for candidates. An app is already a
-          // tracked script: probing it with includeFsFiles=false would evict it.
-          const text = await read(file, name === 'app')
+          const text = await read(file)
           if (text === undefined) continue
           const component = configOf(text, file)
           if (component.isComponent && !component.reason)
@@ -227,6 +224,7 @@ export function create(
         if (candidates.length) {
           const names = await getTsClient(context)?.getComponentNames(
             uri.fsPath,
+            missingApps,
           )
           if (names?.length) {
             const known = new Set(
@@ -243,39 +241,55 @@ export function create(
         if (revision !== generation || token.isCancellationRequested) return
         return { candidates, reason: globalReason ?? config.reason }
       }
-      async function discover(root: URI) {
+      async function readDirectory(folder: URI): Promise<[string, FileType][]> {
+        try {
+          const entries = await context.env.fs?.readDirectory(folder)
+          return [...(entries ?? [])].sort(([a], [b]) => a.localeCompare(b))
+        } catch {
+          return []
+        }
+      }
+      async function discover(root: URI, token: vscode.CancellationToken) {
+        if (Date.now() - cacheTime > 5000) {
+          directories = new Map()
+          cacheTime = Date.now()
+        }
+        const cache = directories
         const files: URI[] = []
         async function walk(folder: URI) {
-          let entries: [string, number][]
-          try {
-            entries = (await context.env.fs?.readDirectory(folder)) ?? []
-          } catch {
-            return
-          }
           if (
-            folder.path !== root.path &&
-            entries.some(([name]) => name === 'app.mpx')
+            token.isCancellationRequested ||
+            (await fileType(folder)) !== FileType.Directory
           )
             return
-          for (const [name, type] of entries.sort(([a], [b]) =>
-            a.localeCompare(b),
-          )) {
+          if (folder.path !== root.path) {
+            const app = Utils.joinPath(folder, 'app.mpx')
+            if (
+              getOpenDocument?.(app) ||
+              (await fileType(app)) === FileType.File
+            )
+              return
+          }
+          const key = folder.toString()
+          let entries = cache.get(key)
+          if (!entries) {
+            entries = readDirectory(folder)
+            cache.set(key, entries)
+          }
+          for (const [name, type] of await entries) {
             const uri = Utils.joinPath(folder, name)
             if (
-              type === 2 &&
+              type === FileType.Directory &&
               !ignoredDirectories.has(name) &&
               !name.startsWith('.')
             )
               await walk(uri)
             else if (
-              type === 1 &&
+              type === FileType.File &&
               name.endsWith('.mpx') &&
               !platformSuffix.test(name)
-            ) {
-              if (serverFileSystem || ts.sys.fileExists(uri.fsPath))
-                localFiles.add(uri)
+            )
               files.push(uri)
-            }
           }
         }
         await walk(root)

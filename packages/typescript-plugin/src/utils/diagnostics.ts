@@ -12,9 +12,12 @@ export const tsServerDiagnosticSources = new WeakMap<
 >()
 const diagnosticFiles = new WeakMap<ts.IScriptSnapshot, ts.SourceFile>()
 
-function getDiagnosticVirtualCode<T>(language: Language<T>, fileName: string) {
+function getDiagnosticSource<T>(language: Language<T>, fileName: string) {
   const lookup = tsServerDiagnosticSources.get(language)
-  if (lookup) return lookup(fileName)
+  if (lookup) {
+    const code = lookup(fileName)
+    return code && { code, useSourceFile: true }
+  }
   // Standalone services can also omit Volar's source-length padding. Padded
   // services already have the source line starts and keep their original file.
   for (const plugin of language.plugins) {
@@ -23,11 +26,12 @@ function getDiagnosticVirtualCode<T>(language: Language<T>, fileName: string) {
       typeof plugin.getVirtualCode === 'function'
     ) {
       const code = plugin.getVirtualCode(fileName)
-      if (
-        code instanceof MpxVirtualCode &&
-        plugin.typescript?.getServiceScript(code)?.preventLeadingOffset
-      )
-        return code
+      if (code instanceof MpxVirtualCode)
+        return {
+          code,
+          useSourceFile:
+            plugin.typescript?.getServiceScript(code)?.preventLeadingOffset,
+        }
     }
   }
 }
@@ -54,31 +58,26 @@ function sourceFileForDiagnostic(
 export function transformTemplateDiagnostic<T, D extends ts.Diagnostic>(
   ts: typeof import('typescript'),
   language: Language<T>,
-  asScriptId: (fileName: string) => T,
   diagnostic: D,
 ): D {
   const fileName = diagnostic.file?.fileName.replace(/\\/g, '/')
-  const virtualCode = fileName && getDiagnosticVirtualCode(language, fileName)
+  const source = fileName ? getDiagnosticSource(language, fileName) : undefined
   const format = (message: string, code = diagnostic.code) => {
     if (
       !shouldFormatTemplateDiagnosticMessage(message, code) ||
-      !fileName ||
+      !source ||
       diagnostic.start === undefined ||
       diagnostic.length === undefined
     )
       return message
-    const root =
-      virtualCode ?? language.scripts.get(asScriptId(fileName))?.generated?.root
-    return root instanceof MpxVirtualCode
-      ? formatTemplateDiagnosticMessage(
-          ts,
-          root,
-          diagnostic.start,
-          diagnostic.length,
-          message,
-          code,
-        )
-      : message
+    return formatTemplateDiagnosticMessage(
+      ts,
+      source.code,
+      diagnostic.start,
+      diagnostic.length,
+      message,
+      code,
+    )
   }
   function formatChain(
     chain: ts.DiagnosticMessageChain,
@@ -92,8 +91,8 @@ export function transformTemplateDiagnostic<T, D extends ts.Diagnostic>(
   return {
     ...diagnostic,
     ...(diagnostic.file &&
-      virtualCode && {
-        file: sourceFileForDiagnostic(diagnostic.file, virtualCode.snapshot),
+      source?.useSourceFile && {
+        file: sourceFileForDiagnostic(diagnostic.file, source.code.snapshot),
       }),
     messageText:
       typeof diagnostic.messageText === 'string'
@@ -101,7 +100,7 @@ export function transformTemplateDiagnostic<T, D extends ts.Diagnostic>(
         : formatChain(diagnostic.messageText),
     ...(diagnostic.relatedInformation && {
       relatedInformation: diagnostic.relatedInformation.map(info =>
-        transformTemplateDiagnostic(ts, language, asScriptId, info),
+        transformTemplateDiagnostic(ts, language, info),
       ),
     }),
   }

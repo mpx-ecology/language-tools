@@ -1,4 +1,6 @@
 import type { ProjectExposeContext } from '@volar/language-server/lib/project/typescriptProjectLs'
+import { provider as nativeFileSystem } from '@volar/language-server/lib/fileSystemProviders/node'
+import type { TextDocument } from 'vscode-languageserver-textdocument'
 import { URI } from 'vscode-uri'
 import { FileChangeType } from '@volar/language-server'
 import {
@@ -12,6 +14,7 @@ import {
 
 interface DocumentState {
   isOpen(uri: URI): boolean
+  getOpenDocument?(uri: URI): TextDocument | undefined
   getClosedVersion(): number
 }
 
@@ -189,6 +192,8 @@ export function createMpxProject(
       project.mpx = {
         compilerOptions: commandLine.mpxOptions,
         typescriptCompilerOptions: commandLine.options,
+        getOpenDocument: documents?.getOpenDocument,
+        stat: nativeFileSystem.stat,
         includeJsonScript: jsonOnly ? includeJsonScript : undefined,
         refreshesApplicationsOnGet: true,
       }

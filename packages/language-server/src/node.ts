@@ -31,6 +31,7 @@ let closedDocumentVersion = 0
 server.documents.onDidClose(() => closedDocumentVersion++)
 const documentState = {
   isOpen: (uri: URI) => !!server.documents.get(uri),
+  getOpenDocument: server.documents.get,
   getClosedVersion: () => closedDocumentVersion,
 }
 

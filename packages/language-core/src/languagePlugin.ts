@@ -10,27 +10,38 @@ import * as CompilerDOM from '@vue/compiler-dom'
 import * as path from 'path-browserify'
 import { resolveApplication } from './utils/resolveApplication'
 import { createUsingComponentsPathResolver } from './utils/formatUsingComponentsPath'
-import { LanguagePlugin, forEachEmbeddedCode } from '@volar/language-core'
+import {
+  FileMap,
+  LanguagePlugin,
+  forEachEmbeddedCode,
+} from '@volar/language-core'
 import { MpxVirtualCode } from './virtualFile/mpxFile'
 import { createPlugins } from './plugins'
 
 const fileRegistries: {
   key: string
+  caseSensitive: boolean
   plugins: MpxLanguagePlugin[]
   files: Map<string, MpxVirtualCode>
 }[] = []
 
-function getMpxFileRegistry(key: string, plugins: MpxLanguagePlugin[]) {
+function getMpxFileRegistry(
+  key: string,
+  plugins: MpxLanguagePlugin[],
+  caseSensitive: boolean,
+) {
   let fileRegistry = fileRegistries.find(
     r =>
       r.key === key &&
+      r.caseSensitive === caseSensitive &&
       r.plugins.length === plugins.length &&
       r.plugins.every(plugin => plugins.includes(plugin)),
   )?.files
   if (!fileRegistry) {
-    fileRegistry = new Map()
+    fileRegistry = new FileMap<MpxVirtualCode>(caseSensitive)
     fileRegistries.push({
       key: key,
+      caseSensitive,
       plugins: plugins,
       files: fileRegistry,
     })
@@ -139,11 +150,13 @@ export function createMpxLanguagePlugin<T>(
     pluginContext.serviceScriptOnly ||
     mpxCompilerOptions.plugins.length > 0 ||
     !mpxCompilerOptions.__setupedGlobalTypes
+  const caseSensitive = ts.sys?.useCaseSensitiveFileNames ?? true
   const fileRegistry = ownsFileRegistry
-    ? new Map<string, MpxVirtualCode>()
+    ? new FileMap<MpxVirtualCode>(caseSensitive)
     : getMpxFileRegistry(
         getFileRegistryKey(compilerOptions, mpxCompilerOptions, plugins),
         mpxCompilerOptions.plugins,
+        caseSensitive,
       )
   const lazyServiceScript =
     pluginContext.serviceScriptOnly === true &&
@@ -223,13 +236,14 @@ export function createMpxLanguagePlugin<T>(
       const file = fileName ? fileRegistry.get(fileName) : undefined
       if (fileName && !file) return ''
       const files = file ? [file] : [...fileRegistry.values()]
-      if (fileName) {
-        const seen = new Set([fileName])
+      if (file) {
+        const seen = new Set([file.fileName])
         const appFiles: MpxVirtualCode[] = []
         // Global registrations and package ownership affect the consumer's
         // generated imports. Refresh all existing candidates first.
-        for (const appFile of existingApplicationDependencies.get(fileName) ??
-          []) {
+        for (const appFile of existingApplicationDependencies.get(
+          file.fileName,
+        ) ?? []) {
           if (seen.has(appFile)) continue
           seen.add(appFile)
           const appCode = fileRegistry.get(appFile)
