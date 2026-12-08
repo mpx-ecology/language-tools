@@ -5,16 +5,23 @@ import { getStartEnd } from '../utils/shared'
 
 export interface ScriptRanges extends ReturnType<typeof parseScriptRanges> {}
 
-type DefaultExportRange = TextRange & {
-  kind:
-    | 'assignment'
-    | 'modifier'
-    | 'anonymousName'
-    | 'exportName'
-    | 'shorthand'
-    | 'aliasStart'
-    | 'aliasEnd'
-}
+type DefaultExportRange = TextRange &
+  (
+    | { kind: 'assignment'; expression: TextRange }
+    | { kind: 'defaultModifier'; localName: string }
+    | {
+        kind: 'exportName'
+        statement: TextRange
+      }
+    | {
+        kind:
+          | 'modifier'
+          | 'anonymousName'
+          | 'shorthand'
+          | 'aliasStart'
+          | 'aliasReference'
+      }
+  )
 
 export function parseScriptRanges(
   ts: typeof import('typescript'),
@@ -37,6 +44,7 @@ export function parseScriptRanges(
     | { ranges: DefaultExportRange[]; localName?: string; typeOnly?: boolean }
     | undefined
   let conflictingDefaults = false
+  let valueDeclaration: ts.FunctionDeclaration | ts.ClassDeclaration | undefined
 
   ts.forEachChild(ast, raw => {
     collectDefaultExport(raw)
@@ -66,6 +74,7 @@ export function parseScriptRanges(
     bindings,
     // Leave conflicting user defaults intact for TypeScript to diagnose.
     defaultExport: conflictingDefaults ? undefined : defaultExport,
+    conflictingDefaults,
   }
 
   function _getStartEnd(node: ts.Node) {
@@ -76,6 +85,7 @@ export function parseScriptRanges(
     if (!defaultExport) defaultExport = { ranges: [], localName, typeOnly }
     else if (!localName || localName !== defaultExport.localName)
       conflictingDefaults = true
+    else if (!typeOnly) defaultExport.typeOnly = false
     return defaultExport.ranges
   }
 
@@ -86,14 +96,18 @@ export function parseScriptRanges(
         .find(n => n.kind === ts.SyntaxKind.DefaultKeyword)!
       const ranges = recordDefaultExport()
       const id = node.expression
-      if (ts.isIdentifier(id) && mayBeTypeBinding(id.text)) {
-        // A default reference can re-export a type as well as a value.
+      if (ts.isIdentifier(id) && !ts.getJSDocType(node)) {
+        // Bare default references can name either a value or a type.
         ranges.push(
           { ..._getStartEnd(keyword), kind: 'aliasStart' },
-          { start: id.end, end: id.end, kind: 'aliasEnd' },
+          { ..._getStartEnd(id), kind: 'aliasReference' },
         )
       } else {
-        ranges.push({ ..._getStartEnd(keyword), kind: 'assignment' })
+        ranges.push({
+          ..._getStartEnd(keyword),
+          kind: 'assignment',
+          expression: _getStartEnd(id),
+        })
       }
     } else if (
       ts.isFunctionDeclaration(node) ||
@@ -107,6 +121,20 @@ export function parseScriptRanges(
         m => m.kind === ts.SyntaxKind.ExportKeyword,
       )
       if (!keyword || !exported) return
+      if (!ts.isInterfaceDeclaration(node)) {
+        // A function overload sequence may have a single, final implementation.
+        // Interfaces can merge with a function, class or another interface.
+        if (
+          valueDeclaration &&
+          !(
+            ts.isFunctionDeclaration(valueDeclaration) &&
+            ts.isFunctionDeclaration(node) &&
+            !valueDeclaration.body
+          )
+        )
+          conflictingDefaults = true
+        valueDeclaration = node
+      }
       const ranges = recordDefaultExport(
         node.name?.text,
         ts.isInterfaceDeclaration(node),
@@ -115,7 +143,15 @@ export function parseScriptRanges(
         // Keep the original declaration and its overloads in module scope.
         ranges.push({ ..._getStartEnd(exported), kind: 'modifier' })
       }
-      ranges.push({ ..._getStartEnd(keyword), kind: 'modifier' })
+      ranges.push(
+        node.name
+          ? {
+              ..._getStartEnd(keyword),
+              kind: 'defaultModifier',
+              localName: node.name.text,
+            }
+          : { ..._getStartEnd(keyword), kind: 'modifier' },
+      )
       if (!node.name) {
         const token =
           (ts.isFunctionDeclaration(node) && node.asteriskToken) ||
@@ -149,29 +185,11 @@ export function parseScriptRanges(
           ranges.push({
             ..._getStartEnd(entry.name),
             kind: 'exportName',
+            statement: _getStartEnd(node),
           })
         }
       }
     }
-  }
-
-  function mayBeTypeBinding(name: string) {
-    return ast.statements.some(statement => {
-      if (
-        ts.isInterfaceDeclaration(statement) ||
-        ts.isTypeAliasDeclaration(statement) ||
-        ts.isImportEqualsDeclaration(statement)
-      )
-        return statement.name.text === name
-      if (!ts.isImportDeclaration(statement) || !statement.importClause)
-        return false
-      const { name: defaultName, namedBindings } = statement.importClause
-      if (defaultName?.text === name) return true
-      if (!namedBindings) return false
-      return ts.isNamedImports(namedBindings)
-        ? namedBindings.elements.some(specifier => specifier.name.text === name)
-        : namedBindings.name.text === name
-    })
   }
 
   function getCreateComponentExpression(node: ts.Node): {

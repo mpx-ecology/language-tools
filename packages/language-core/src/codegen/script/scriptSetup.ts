@@ -50,9 +50,9 @@ export function* generateScriptSetup(
     // no script block, generate script setup code at root
     yield* setupCodes
   } else {
-    yield `export default `
-    yield `await (async () => {${newLine}`
+    yield `(async () => {${newLine}`
     yield* setupCodes
+    yield `return __VLS_self${endOfLine}`
     yield `})()`
   }
 }

@@ -23,5 +23,4 @@ export function* generateComponentSelf(
     yield `}${endOfLine}`
     yield `const __VLS_self = {} as __VLS_SelfComponent${endOfLine}`
   }
-  yield `export default __VLS_self${endOfLine}`
 }
