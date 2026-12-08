@@ -81,6 +81,7 @@ export function createMpxLanguagePlugin<T>(
   getMissingApplicationDependencies(fileName: string): readonly string[]
   getTrackedApplications(): readonly string[]
   getVirtualCodeFileNames(): readonly string[]
+  getVirtualCode(fileName: string): MpxVirtualCode | undefined
   hasVirtualCode(fileName: string): boolean
   isApplicationDirty(fileName: string): boolean
   invalidateApplicationDependents(appFileName: string): void
@@ -266,6 +267,9 @@ export function createMpxLanguagePlugin<T>(
     },
     getVirtualCodeFileNames() {
       return [...fileRegistry.keys()]
+    },
+    getVirtualCode(fileName) {
+      return fileRegistry.get(fileName)
     },
     hasVirtualCode(fileName) {
       return fileRegistry.has(fileName)
@@ -599,7 +603,7 @@ export function withMpxJsonServiceScripts<T>(
 
 /** Keep Volar/TypeScript snapshot caches in step with file resolution changes. */
 export function decorateMpxLanguageServiceHost(
-  host: ts.LanguageServiceHost,
+  host: Pick<ts.LanguageServiceHost, 'getScriptVersion' | 'getProjectVersion'>,
   plugin: {
     getExternalFilesVersion(
       fileName?: string,
@@ -609,8 +613,16 @@ export function decorateMpxLanguageServiceHost(
   onDependencyChange?: (fileName: string) => void,
 ) {
   const getScriptVersion = host.getScriptVersion.bind(host)
-  host.getScriptVersion = fileName =>
-    `${getScriptVersion(fileName)}:${plugin.getExternalFilesVersion(fileName, onDependencyChange)}`
+  const pendingVersions = new Set<string>()
+  host.getScriptVersion = fileName => {
+    if (pendingVersions.has(fileName)) return getScriptVersion(fileName)
+    pendingVersions.add(fileName)
+    try {
+      return `${getScriptVersion(fileName)}:${plugin.getExternalFilesVersion(fileName, onDependencyChange)}`
+    } finally {
+      pendingVersions.delete(fileName)
+    }
+  }
   const getProjectVersion = host.getProjectVersion?.bind(host)
   if (getProjectVersion) {
     host.getProjectVersion = () =>

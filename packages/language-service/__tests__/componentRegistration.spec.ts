@@ -42,6 +42,7 @@ function setup(
       text,
     ]),
   )
+  const cachedDiskSnapshots = createUriMap<ts.IScriptSnapshot>()
   const language = createLanguage(
     [
       createMpxLanguagePlugin<URI>(
@@ -52,7 +53,12 @@ function setup(
       ),
     ],
     createUriMap(),
-    () => {},
+    (uri, includeFsFiles) => {
+      const snapshot = cachedDiskSnapshots.get(uri)
+      if (!snapshot) return
+      if (includeFsFiles) language.scripts.set(uri, snapshot, 'mpx')
+      else language.scripts.delete(uri)
+    },
   )
   let onChange:
     | ((params: vscode.DidChangeWatchedFilesParams) => void)
@@ -139,6 +145,7 @@ function setup(
     uri,
     language,
     files,
+    cachedDiskSnapshots,
     update,
     readDirectory,
     disposeWatcher,
@@ -467,6 +474,35 @@ describe('mapped workspace component registration', () => {
     expect(test.disposeWatcher).toHaveBeenCalledOnce()
   })
 
+  it.each([false, true])(
+    'drops a deleted candidate on the first completion before the watcher fires (cached filesystem: %s)',
+    async cachedFs => {
+      const directory = fs.mkdtempSync(path.join(root, 'registration-'))
+      const file = path.join(directory, 'temporary-card.mpx')
+      const uri = URI.file(file)
+      try {
+        if (cachedFs) fs.writeFileSync(file, component)
+        const test = setup('<template><temporary-| /></template>', {
+          [path.relative(root, file)]: component,
+        })
+        test.cachedDiskSnapshots.set(
+          uri,
+          ts.ScriptSnapshot.fromString(component),
+        )
+        const labels = async () =>
+          auto(await test.complete()).map(item => item.label)
+        expect(await labels()).toContain('temporary-card')
+        const scans = test.readDirectory.mock.calls.length
+        if (cachedFs) fs.unlinkSync(file)
+        else test.files.set(file, undefined)
+        expect(await labels()).not.toContain('temporary-card')
+        expect(test.readDirectory).toHaveBeenCalledTimes(scans)
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true })
+      }
+    },
+  )
+
   it('reads unsaved candidate snapshots instead of cached disk content', async () => {
     const test = setup('<template><demo-ca| /></template>')
     expect(auto(await test.complete())).toHaveLength(1)
@@ -494,6 +530,19 @@ describe('mapped workspace component registration', () => {
       'mpx',
     )
     expect(auto(await test.complete())).toEqual([])
+  })
+
+  it('keeps the closed app script registered during candidate discovery', async () => {
+    const app = '<script type="application/json">{}</script>'
+    const test = setup('<template><demo-ca| /></template>', { 'app.mpx': app })
+    const uri = URI.file(path.join(root, 'app.mpx'))
+    test.cachedDiskSnapshots.set(uri, ts.ScriptSnapshot.fromString(app))
+    const script = test.language.scripts.get(uri)
+    expect(script).toBeDefined()
+    expect(auto(await test.complete()).map(item => item.label)).toContain(
+      'demo-card',
+    )
+    expect(test.language.scripts.get(uri)).toBe(script)
   })
 
   it('does not reuse an edit after the source document changes', async () => {

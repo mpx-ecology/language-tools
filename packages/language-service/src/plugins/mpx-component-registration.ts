@@ -75,6 +75,10 @@ export function create(
         string,
         { time: number; files: Promise<URI[]> }
       >()
+      // The node language server's provider registry caches file: reads and
+      // directory listings, even before this plugin's first discovery.
+      const serverFileSystem = context.env.fs && 'install' in context.env.fs
+      const localFiles = new WeakSet<URI>()
       const parsed = new Map<
         string,
         { text: string; config: ReturnType<typeof readComponentConfig> }
@@ -105,11 +109,14 @@ export function create(
         parsed.set(uri.toString(), { text, config })
         return config
       }
-      async function read(uri: URI) {
-        const script = context.language.scripts.get(uri)
-        return script
-          ? script.snapshot.getText(0, script.snapshot.getLength())
-          : await context.env.fs?.readFile(uri)
+      async function read(uri: URI, includeFsFiles = true) {
+        const script = context.language.scripts.get(uri, includeFsFiles)
+        if (script)
+          return script.snapshot.getText(0, script.snapshot.getLength())
+        // Volar's filesystem can also cache readFile/stat until the watcher
+        // fires. Recheck native files while still supporting virtual providers.
+        if (localFiles.has(uri) && !ts.sys.fileExists(uri.fsPath)) return
+        return context.env.fs?.readFile(uri)
       }
       function sourceDocument(uri: URI) {
         const script = context.language.scripts.get(uri)
@@ -203,7 +210,9 @@ export function create(
             builtinTags.has(tag)
           )
             continue
-          const text = await read(file)
+          // Only use editor snapshots for candidates. An app is already a
+          // tracked script: probing it with includeFsFiles=false would evict it.
+          const text = await read(file, name === 'app')
           if (text === undefined) continue
           const component = configOf(text, file)
           if (component.isComponent && !component.reason)
@@ -262,8 +271,11 @@ export function create(
               type === 1 &&
               name.endsWith('.mpx') &&
               !platformSuffix.test(name)
-            )
+            ) {
+              if (serverFileSystem || ts.sys.fileExists(uri.fsPath))
+                localFiles.add(uri)
               files.push(uri)
+            }
           }
         }
         await walk(root)

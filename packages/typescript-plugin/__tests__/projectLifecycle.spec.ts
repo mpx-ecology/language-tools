@@ -58,6 +58,7 @@ function createTsServerSession(
   )
   setup?.(root)
 
+  const timers = new Set<ReturnType<typeof setTimeout>>()
   const serverHost: ts.server.ServerHost = {
     ...ts.sys,
     args: [],
@@ -65,8 +66,18 @@ function createTsServerSession(
     useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames,
     write: noop,
     writeOutputIsTTY: () => false,
-    setTimeout,
-    clearTimeout,
+    setTimeout(callback, ms, ...args) {
+      const timer = setTimeout(() => {
+        timers.delete(timer)
+        callback(...args)
+      }, ms)
+      timers.add(timer)
+      return timer
+    },
+    clearTimeout(timer) {
+      timers.delete(timer)
+      clearTimeout(timer)
+    },
     setImmediate,
     clearImmediate,
     watchFile: () => ({ close: noop }),
@@ -156,6 +167,7 @@ function createTsServerSession(
         type: 'request',
         command: 'exit',
       })
+      for (const timer of timers) clearTimeout(timer)
       fs.rmSync(root, { recursive: true, force: true })
     },
   }
@@ -204,6 +216,121 @@ const baseTsconfig = JSON.stringify({
 })
 
 describe('typescript-plugin lossless semantics and project close lifecycle', () => {
+  it.each(['file version', 'project changes'])(
+    'evicts a deleted consumer while checking %s and keeps the project usable',
+    trigger => {
+      const app = '<script type="application/json">{}</script>'
+      const page = '<template><view /></template>'
+      const env = createTsServerSession({
+        'tsconfig.json': baseTsconfig,
+        'src/app.mpx': app,
+        'src/temporary.mpx': page,
+        'src/entry.ts': 'export const count: number = "bad"\n',
+      })
+      try {
+        env.open('src/entry.ts')
+        env.open('src/app.mpx')
+        env.open('src/temporary.mpx')
+        const project = env.getProject('src/entry.ts')
+        const temporary = env.filePath('src/temporary.mpx')
+        const appFile = env.filePath('src/app.mpx')
+        expect(project.getScriptSnapshot(temporary)).toBeDefined()
+        fs.unlinkSync(temporary)
+        env.close('src/temporary.mpx')
+        expect(project.getScriptInfo(temporary)).toBeUndefined()
+
+        // Sync just the changed app. Its deleted consumer still has a Volar
+        // virtual code when tsserver next asks for the consumer's version.
+        const insertion = env.lineCol(app, '{}', 1)
+        env.send('change', {
+          file: appFile,
+          ...insertion,
+          endLine: insertion.line,
+          endOffset: insertion.offset,
+          insertString: '"pages":[]',
+        })
+        project.getScriptSnapshot(appFile)
+        if (trigger === 'file version') project.getScriptVersion(temporary)
+        else project.getLanguageService(false)
+        expect(project.getScriptVersion(temporary)).toBe(
+          project.getScriptVersion(env.filePath('src/never-created.mpx')),
+        )
+        project.updateGraph()
+        const diagnostics = env.send<ts.server.protocol.Diagnostic[]>(
+          'semanticDiagnosticsSync',
+          { file: env.filePath('src/entry.ts') },
+        )
+        expect(diagnostics.map(diagnostic => diagnostic.code)).toContain(2322)
+      } finally {
+        env.dispose()
+      }
+    },
+  )
+
+  it.each([false, true])(
+    'reports cross-file related spans at the exact Mpx prop declarations (custom plugin: %s)',
+    customPlugin => {
+      const child = `<script setup lang="ts">
+defineProps({
+  title: String,
+  count: Number,
+})
+</script>
+<script type="application/json">{"component":true}</script>`
+      const page = `<template>
+  <child title="{{ 123 }}" count="{{ 'bad' }}" />
+</template>
+<script setup lang="ts">defineExpose({})</script>
+<script type="application/json">{"usingComponents":{"child":"./child.mpx"}}</script>`
+      const config = JSON.parse(baseTsconfig)
+      if (customPlugin) config.mpxCompilerOptions.plugins = ['./custom.cjs']
+      const env = createTsServerSession({
+        'tsconfig.json': JSON.stringify(config),
+        'custom.cjs': 'module.exports = () => ({ name: "custom" })',
+        'src/child.mpx': child,
+        'src/page.mpx': page,
+      })
+      try {
+        env.open('src/page.mpx')
+        const childFile = env.filePath('src/child.mpx')
+        const pageFile = env.filePath('src/page.mpx')
+        const service = env.getProject('src/page.mpx').getLanguageService()
+        const program = service.getProgram()!
+        const generated = program.getSourceFile(childFile)!
+        const generatedText = generated.text
+        const generatedLines = generated.getLineStarts()
+        const diagnostics = env.send<ts.server.protocol.Diagnostic[]>(
+          'semanticDiagnosticsSync',
+          { file: pageFile },
+        )
+        const spans = diagnostics
+          .filter(d => d.code === 2322)
+          .flatMap(d => d.relatedInformation ?? [])
+          .map(info => info.span)
+        expect(spans).toEqual(
+          ['title: String', 'count: Number'].map(declaration => ({
+            file: childFile,
+            start: env.lineCol(child, declaration, 0),
+            end: env.lineCol(child, declaration, declaration.length),
+          })),
+        )
+        const errors = service
+          .getSemanticDiagnostics(pageFile)
+          .filter(d => d.code === 2322)
+        expect(errors[0].file?.text).toBe(page)
+        expect(errors[1].file).toBe(errors[0].file)
+        expect(errors[0].relatedInformation?.[0].file?.text).toBe(child)
+        expect(errors[1].relatedInformation?.[0].file).toBe(
+          errors[0].relatedInformation?.[0].file,
+        )
+        expect(generated.text).toBe(generatedText)
+        expect(generated.getLineStarts()).toBe(generatedLines)
+      } finally {
+        env.dispose()
+      }
+    },
+  )
+
   it('preserves full cross-file diagnostics, ref contracts, renames, organizeImports, and transitive refs with closed .mpx files', async () => {
     await new Promise(resolve => setTimeout(resolve, 50))
     expect(queryObjects(MpxVirtualCode, { format: 'count' })).toBe(0)
