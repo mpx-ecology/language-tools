@@ -630,6 +630,11 @@ it.each([
   'export function f(x: number): number;\nexport default function f(x: number) { return x }\nexport namespace f { export const y = 1 }',
   'export default function f(x: number): number;\nexport function f(x: number) { return x }\nnamespace f { export type T = number }',
   'export default function f() {}\nexport namespace f { export const y = 1 }',
+  'export default function f() {}\nnamespace f { export const enum E { X } }',
+  'export default function f() {}\nnamespace f { const enum E { X } }',
+  'namespace Types { export interface Item {} }\nexport default function f() {}\nnamespace f { export import Item = Types.Item }',
+  'const x = 1\nexport default function f() {}\ndeclare namespace f { export type { x } }',
+  'namespace Types { export interface Item {} }\nexport default function f() {}\ndeclare namespace f { import Item = Types.Item\nexport { Item } }',
   'export default class C {}\nexport namespace C { export const y = 1 }',
   'export default interface I { a: number }\nexport interface I { b: string }',
 ])('preserves TS2652 on merged default declaration %s', script => {
@@ -639,9 +644,50 @@ it.each([
 
 it.each([
   'export default function f() {}\nnamespace f { export type T = number }',
+  'namespace Types { export interface Item {} }\nexport default function f() {}\nnamespace f { import Item = Types.Item\nexport interface Box { item: Item } }',
+  'export default function f() {}\ndeclare namespace f { interface Box {}\nexport { Box } }',
   'export default class C {}\nnamespace C { export type T = number }',
   'export default function f() {}\nexport interface f { b: string }',
 ])('allows valid non-conflicting merged declaration %s', script => {
   service.updateFile(fixture, `<script lang="ts">${script}</script>`)
   expect(diagnostics()).toEqual([])
+})
+
+it('treats non-exported import-equals inside a merged namespace as non-instantiating with script setup', () => {
+  try {
+    service.updateFile(
+      fixture,
+      [
+        '<script lang="ts">',
+        'namespace Types { export interface Item {} }',
+        'export default function f() {}',
+        'namespace f {',
+        '  import Item = Types.Item',
+        '  export interface Box { item: Item }',
+        '}',
+        '</script>',
+        '<script setup lang="ts">defineExpose({ exposedCount: 1 })</script>',
+      ].join('\n'),
+    )
+    expect(diagnostics()).toEqual([])
+    expect(service.getServiceScript(fixture).code).toContain(
+      'export default __VLS_self;',
+    )
+    const consumer =
+      "import Comp from './module-export.mpx'\nexport const count = new Comp({}).exposedCount"
+    service.updateFile(control, consumer)
+    const controlFile = service.file(control)
+    expect(
+      service.proxyLanguageService.getSemanticDiagnostics(controlFile),
+    ).toEqual([])
+    const hover = service.proxyLanguageService.getQuickInfoAtPosition(
+      controlFile,
+      consumer.lastIndexOf('count'),
+    )
+    expect(hover?.displayParts?.map(p => p.text).join('')).toBe(
+      'const count: 1',
+    )
+  } finally {
+    service.updateFile(control, 'export {}')
+  }
 })

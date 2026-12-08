@@ -252,33 +252,128 @@ const MergedExportValue = 1
 const MergedExportType = 2
 const MergedExportNamespace = 4
 
+function hasModifier(
+  ts: typeof import('typescript'),
+  node: ts.Node,
+  kind: ts.SyntaxKind,
+): boolean {
+  return Boolean(
+    ts.canHaveModifiers(node) &&
+      ts.getModifiers(node)?.some(m => m.kind === kind),
+  )
+}
+
 function isInstantiatedNamespace(
   ts: typeof import('typescript'),
   node: ts.ModuleDeclaration,
+  scopes: readonly (readonly ts.Statement[])[],
+  visited: Map<ts.Node, boolean>,
 ): boolean {
-  if (!node.body) return false
+  if (!node.body) return true
   if (ts.isModuleDeclaration(node.body)) {
-    return isInstantiatedNamespace(ts, node.body)
+    return isInstantiatedNamespace(ts, node.body, scopes, visited)
   }
-  if (!ts.isModuleBlock(node.body)) return false
-  return node.body.statements.some(stmt => {
+  if (!ts.isModuleBlock(node.body)) return true
+  const nextScopes = [...scopes, node.body.statements]
+  return node.body.statements.some(stmt =>
+    isInstantiatedNamespaceStatement(ts, stmt, nextScopes, visited),
+  )
+}
+
+function isInstantiatedNamespaceStatement(
+  ts: typeof import('typescript'),
+  stmt: ts.Statement,
+  scopes: readonly (readonly ts.Statement[])[],
+  visited: Map<ts.Node, boolean>,
+): boolean {
+  const cached = visited.get(stmt)
+  if (cached !== undefined) return cached
+  visited.set(stmt, false)
+
+  let result: boolean
+  if (ts.isInterfaceDeclaration(stmt) || ts.isTypeAliasDeclaration(stmt)) {
+    result = false
+  } else if (ts.isModuleDeclaration(stmt)) {
+    result = isInstantiatedNamespace(ts, stmt, scopes, visited)
+  } else if (
+    ts.isImportDeclaration(stmt) ||
+    ts.isImportEqualsDeclaration(stmt)
+  ) {
+    result = hasModifier(ts, stmt, ts.SyntaxKind.ExportKeyword)
+  } else if (ts.isExportDeclaration(stmt)) {
     if (
-      ts.isInterfaceDeclaration(stmt) ||
-      ts.isTypeAliasDeclaration(stmt) ||
-      ts.isEmptyStatement(stmt)
+      !stmt.moduleSpecifier &&
+      stmt.exportClause &&
+      ts.isNamedExports(stmt.exportClause)
     ) {
-      return false
+      result = stmt.exportClause.elements.some(spec =>
+        isInstantiatedAliasTarget(
+          ts,
+          spec.propertyName ?? spec.name,
+          scopes,
+          visited,
+        ),
+      )
+    } else {
+      result = true
     }
-    if (ts.isModuleDeclaration(stmt)) {
-      return isInstantiatedNamespace(ts, stmt)
+  } else {
+    // Matches TS getModuleInstanceState: enums (including const enum / ConstEnumOnly),
+    // empty statements, and runtime declarations remain instantiated for merge checks.
+    result = true
+  }
+
+  visited.set(stmt, result)
+  return result
+}
+
+function statementDeclaresName(
+  ts: typeof import('typescript'),
+  stmt: ts.Statement,
+  name: string,
+): boolean {
+  if (
+    ts.isInterfaceDeclaration(stmt) ||
+    ts.isTypeAliasDeclaration(stmt) ||
+    ts.isEnumDeclaration(stmt) ||
+    ts.isClassDeclaration(stmt) ||
+    ts.isFunctionDeclaration(stmt) ||
+    ts.isImportEqualsDeclaration(stmt)
+  ) {
+    return stmt.name?.text === name
+  }
+  if (ts.isModuleDeclaration(stmt)) {
+    return ts.isIdentifier(stmt.name) && stmt.name.text === name
+  }
+  if (ts.isVariableStatement(stmt)) {
+    return stmt.declarationList.declarations.some(
+      decl => ts.isIdentifier(decl.name) && decl.name.text === name,
+    )
+  }
+  return false
+}
+
+function isInstantiatedAliasTarget(
+  ts: typeof import('typescript'),
+  name: ts.ModuleExportName,
+  scopes: readonly (readonly ts.Statement[])[],
+  visited: Map<ts.Node, boolean>,
+): boolean {
+  if (!ts.isIdentifier(name)) return true
+  for (let i = scopes.length - 1; i >= 0; i--) {
+    const matches = scopes[i].filter(stmt =>
+      statementDeclaresName(ts, stmt, name.text),
+    )
+    if (matches.length > 0) {
+      const targetScopes = scopes.slice(0, i + 1)
+      return matches.some(
+        m =>
+          ts.isImportEqualsDeclaration(m) ||
+          isInstantiatedNamespaceStatement(ts, m, targetScopes, visited),
+      )
     }
-    if (ts.isExportDeclaration(stmt)) return !stmt.isTypeOnly
-    if (ts.isImportDeclaration(stmt)) return !stmt.importClause?.isTypeOnly
-    if (ts.isEnumDeclaration(stmt)) {
-      return !stmt.modifiers?.some(m => m.kind === ts.SyntaxKind.ConstKeyword)
-    }
-    return true
-  })
+  }
+  return true
 }
 
 function hasMergedDefaultExportConflict(
@@ -289,6 +384,7 @@ function hasMergedDefaultExportConflict(
   let triggersMergedCheck = false
   let defaultSpaces = 0
   let nonDefaultSpaces = 0
+  const namespaceVisited = new Map<ts.Node, boolean>()
 
   for (const stmt of ast.statements) {
     let spaces = 0
@@ -312,7 +408,12 @@ function hasMergedDefaultExportConflict(
       ts.isIdentifier(stmt.name) &&
       stmt.name.text === name
     ) {
-      spaces = isInstantiatedNamespace(ts, stmt)
+      spaces = isInstantiatedNamespace(
+        ts,
+        stmt,
+        [ast.statements],
+        namespaceVisited,
+      )
         ? MergedExportNamespace | MergedExportValue
         : MergedExportNamespace
       triggersCheck = true
@@ -328,13 +429,9 @@ function hasMergedDefaultExportConflict(
 
     if (!spaces) continue
     if (triggersCheck) triggersMergedCheck = true
-    const modifiers = ts.canHaveModifiers(stmt)
-      ? ts.getModifiers(stmt)
-      : undefined
-    const isDefault = Boolean(
-      modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword) &&
-        modifiers.some(m => m.kind === ts.SyntaxKind.DefaultKeyword),
-    )
+    const isDefault =
+      hasModifier(ts, stmt, ts.SyntaxKind.ExportKeyword) &&
+      hasModifier(ts, stmt, ts.SyntaxKind.DefaultKeyword)
     if (isDefault) defaultSpaces |= spaces
     else nonDefaultSpaces |= spaces
   }
