@@ -163,6 +163,9 @@
               "patterns": [
                 {
                   "include": "source.stylus"
+                },
+                {
+                  "include": "#stylus-fallback"
                 }
               ]
             }
@@ -1283,6 +1286,32 @@
       "patterns": [
         {
           "include": "source.json#value"
+        }
+      ]
+    },
+    "stylus-fallback": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.stylus",
+          "begin": "\"",
+          "end": "\"|$|(?=</style\\b)",
+          "patterns": [{ "match": "\\\\." }]
+        },
+        {
+          "name": "string.quoted.single.stylus",
+          "begin": "'",
+          "end": "'|$|(?=</style\\b)",
+          "patterns": [{ "match": "\\\\." }]
+        },
+        {
+          "name": "comment.block.stylus",
+          "begin": "/\\*",
+          "end": "\\*/|(?=</style\\b)"
+        },
+        {
+          "name": "comment.line.double-slash.stylus",
+          "begin": "//",
+          "end": "$|(?=</style\\b)"
         }
       ]
     },

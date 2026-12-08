@@ -4,7 +4,12 @@ import * as path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { OnigScanner, OnigString, loadWASM } from 'vscode-oniguruma'
 import { Registry, parseRawGrammar } from 'vscode-textmate'
-import type { IGrammar, IRawGrammar, StateStack } from 'vscode-textmate'
+import type {
+  IGrammar,
+  IRawGrammar,
+  RegistryOptions,
+  StateStack,
+} from 'vscode-textmate'
 
 const fromHere = (file: string) => path.resolve(__dirname, file)
 const read = (file: string) => fs.readFileSync(fromHere(file), 'utf8')
@@ -16,6 +21,8 @@ const contributions = JSON.parse(read('../package.json')).contributes
 }[]
 let registry: Registry
 let grammar: IGrammar
+let fallbackRegistry: Registry
+let fallbackGrammar: IGrammar
 
 beforeAll(async () => {
   const require = createRequire(__filename)
@@ -53,7 +60,7 @@ beforeAll(async () => {
     'source.js',
     parseRawGrammar(fs.readFileSync(javascript, 'utf8'), javascript),
   )
-  registry = new Registry({
+  const options: RegistryOptions = {
     theme: {
       settings: [
         { settings: { foreground: '#D4D4D4' } },
@@ -72,17 +79,27 @@ beforeAll(async () => {
       contributions
         .filter(grammar => grammar.injectTo?.includes(scopeName))
         .map(grammar => grammar.scopeName),
+  }
+  registry = new Registry(options)
+  fallbackRegistry = new Registry({
+    ...options,
+    loadGrammar: async scopeName =>
+      scopeName === 'source.stylus' ? null : options.loadGrammar(scopeName),
   })
   grammar = (await registry.loadGrammar('source.mpx'))!
+  fallbackGrammar = (await fallbackRegistry.loadGrammar('source.mpx'))!
 })
 
-afterAll(() => registry?.dispose())
+afterAll(() => {
+  registry?.dispose()
+  fallbackRegistry?.dispose()
+})
 
-function tokenize(source: string) {
+function tokenize(source: string, syntax = grammar) {
   let stack: StateStack | null = null
   return source.split(/\r?\n/).map(text => {
-    const tokens = grammar.tokenizeLine(text, stack)
-    const encoded = grammar.tokenizeLine2(text, stack)
+    const tokens = syntax.tokenizeLine(text, stack)
+    const encoded = syntax.tokenizeLine2(text, stack)
     stack = tokens.ruleStack
     return { text, tokens: tokens.tokens, encoded: encoded.tokens }
   })
@@ -273,6 +290,43 @@ describe('style conditional directive highlighting', () => {
     ).toBe(true)
   })
 
+  it('scopes directives inside Stylus comments without a Stylus grammar extension', () => {
+    const lines = tokenize(
+      String.raw`<style lang="stylus">
+/* @mpx-if (__mpx_mode__) */
+// @mpx-elif (__mpx_mode__)
+content "escaped \" // @mpx-else"
+content 'escaped \' /* @mpx-endif */'
+// @mpx-else
+/* @mpx-endif */
+</style>`,
+      fallbackGrammar,
+    )
+    for (const [index, directive, scope] of [
+      [1, '@mpx-if', 'comment.block.stylus'],
+      [2, '@mpx-elif', 'comment.line.double-slash.stylus'],
+      [5, '@mpx-else', 'comment.line.double-slash.stylus'],
+      [6, '@mpx-endif', 'comment.block.stylus'],
+    ] as const) {
+      expect(tokenAt(lines[index], directive).scopes).toEqual(
+        expect.arrayContaining([scope, 'keyword.control.directive.mpx']),
+      )
+    }
+    for (const index of [1, 2]) {
+      expect(tokenAt(lines[index], '__mpx_mode__').scopes).toContain(
+        'variable.other.readwrite.js',
+      )
+    }
+    for (const [index, scope] of [
+      [3, 'string.quoted.double.stylus'],
+      [4, 'string.quoted.single.stylus'],
+    ] as const) {
+      const { scopes } = tokenAt(lines[index], '@mpx-')
+      expect(scopes).toContain(scope)
+      expect(scopes).not.toContain('keyword.control.directive.mpx')
+    }
+  })
+
   it.each([
     'style',
     'style lang="css"',
@@ -365,6 +419,7 @@ describe('style conditional directive highlighting', () => {
     expect(tokenAt(lines[1], '@mpx-if').scopes).toContain(
       'keyword.control.directive.mpx',
     )
+    expect(tokenAt(lines[1], '@mpx-if').scopes).toContain('comment.line.stylus')
     expect(tokenAt(lines[3], '@mpx-if').scopes).not.toContain(
       'keyword.control.directive.mpx',
     )

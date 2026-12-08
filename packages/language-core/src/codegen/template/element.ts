@@ -141,9 +141,7 @@ export function* generateComponent(
       ctx,
       node.tag,
       tagOffsets[0],
-      identity.sourceTag
-        ? ctx.resolveCodeFeatures({ verification: true, semantic: true })
-        : ctx.codeFeatures.withoutHighlightAndCompletionAndNavigation,
+      ctx.codeFeatures.withoutHighlightAndCompletionAndNavigation,
     )
     yield `${endOfLine}`
 
@@ -320,13 +318,7 @@ export function* generateElement(
     ctx,
     node.tag,
     startTagOffset,
-    identity.sourceTag
-      ? ctx.resolveCodeFeatures({
-          verification: true,
-          semantic: true,
-          navigation: true,
-        })
-      : ctx.codeFeatures.withoutHighlightAndCompletion,
+    ctx.codeFeatures.withoutHighlightAndCompletion,
     isExternalNodeTag,
   )
   if (endTagOffset !== undefined) {

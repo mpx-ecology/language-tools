@@ -1623,6 +1623,7 @@ const data: html.HTMLDataV1 = {
     },
     {
       name: 'input',
+      void: true,
       description: {
         kind: 'markdown',
         value: '输入框组件。',

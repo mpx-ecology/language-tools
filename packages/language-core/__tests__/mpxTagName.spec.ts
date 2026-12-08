@@ -1,7 +1,11 @@
 import path from 'node:path'
 import * as ts from 'typescript'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { forEachEmbeddedCode } from '@volar/language-core'
+import {
+  forEachEmbeddedCode,
+  isHoverEnabled,
+  isSemanticTokensEnabled,
+} from '@volar/language-core'
 import {
   nativeComponentNames,
   nativeComponentsTypesContents,
@@ -149,7 +153,7 @@ describe('mpxTagName effective identities', () => {
     expect(nodes.map(n => n.tag)).toEqual(['view', 'view'])
   })
 
-  it('maps semantic tokens only to the actual values and retains navigation separately', () => {
+  it('keeps hover, navigation and verification on tag values without mapped TS highlighting', () => {
     const { root } = service.getServiceScript('index.mpx')
     const template = root.sfc.template!
     const script = [...forEachEmbeddedCode(root)].find(
@@ -163,8 +167,8 @@ describe('mpxTagName effective identities', () => {
           (offset, i) => offset <= start && start < offset + m.lengths[i],
         ),
       )
-      const semantic = mappings.filter(m => m.data.semantic === true)
-      expect(semantic).toHaveLength(1)
+      expect(mappings.filter(m => isHoverEnabled(m.data))).toHaveLength(1)
+      expect(mappings.some(m => isSemanticTokensEnabled(m.data))).toBe(false)
       expect(mappings.some(m => m.data.navigation)).toBe(true)
       expect(mappings.some(m => m.data.verification)).toBe(true)
       const tag = tsCodegen
@@ -173,23 +177,42 @@ describe('mpxTagName effective identities', () => {
         .templateNodeTags.find(tag => tag.name === name)!
       expect(start).toBe(template.startTagEnd + tag.startTagOffset)
     }
-    const proxy = proxyLanguageServiceForMpx(
-      ts,
-      service.language,
-      service.proxyLanguageService,
-      root.mpxCompilerOptions,
-      id => id,
-    )
-    const tokens = proxy.getEncodedSemanticClassifications(
-      service.file('index.mpx'),
-      { start: 0, length: source.length },
-      ts.SemanticClassificationFormat.TwentyTwenty,
-    ).spans
-    const ranges = []
-    for (let i = 0; i < tokens.length; i += 3)
-      ranges.push(source.slice(tokens[i], tokens[i] + tokens[i + 1]))
-    expect(ranges).toEqual(expect.arrayContaining(['input', 'tag-panel']))
   })
+
+  it.each([
+    ['input', undefined],
+    ['tag-panel', 256], // class
+  ] as const)(
+    'returns the semantic classification for mpxTagName="%s"',
+    (name, classification) => {
+      const { root } = service.getServiceScript('index.mpx')
+      const proxy = proxyLanguageServiceForMpx(
+        ts,
+        service.language,
+        service.proxyLanguageService,
+        root.mpxCompilerOptions,
+        id => id,
+      )
+      const source = service.read('index.mpx')
+      const start = source.indexOf(`"${name}"`) + 1
+      const { spans } = proxy.getEncodedSemanticClassifications(
+        service.file('index.mpx'),
+        { start: 0, length: source.length },
+        ts.SemanticClassificationFormat.TwentyTwenty,
+      )
+      const tokens = []
+      for (let i = 0; i < spans.length; i += 3) {
+        if (spans[i] < start + name.length && start < spans[i] + spans[i + 1]) {
+          tokens.push(spans.slice(i, i + 3))
+        }
+      }
+      expect(tokens).toEqual(
+        classification === undefined
+          ? []
+          : [[start, name.length, classification]],
+      )
+    },
+  )
 
   it('keeps conditional candidates, unconditional precedence and dynamic boundaries', () => {
     const { root } = service.getServiceScript('platforms.mpx')

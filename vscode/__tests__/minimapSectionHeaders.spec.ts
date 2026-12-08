@@ -5,7 +5,12 @@ import * as ts from 'typescript'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { OnigScanner, OnigString, loadWASM } from 'vscode-oniguruma'
 import { Registry, parseRawGrammar } from 'vscode-textmate'
-import type { IGrammar, IRawGrammar, StateStack } from 'vscode-textmate'
+import type {
+  IGrammar,
+  IRawGrammar,
+  RegistryOptions,
+  StateStack,
+} from 'vscode-textmate'
 
 const fromHere = (file: string) => path.resolve(__dirname, file)
 const read = (path: string) => fs.readFileSync(fromHere(path), 'utf8')
@@ -32,6 +37,8 @@ const commentTokenType = 1
 const stringTokenType = 2
 let registry: Registry
 let grammar: IGrammar
+let fallbackRegistry: Registry
+let fallbackGrammar: IGrammar
 
 beforeAll(async () => {
   const require = createRequire(__filename)
@@ -53,7 +60,7 @@ beforeAll(async () => {
       parseRawGrammar(fs.readFileSync(path, 'utf8'), path),
     )
   }
-  registry = new Registry({
+  const options: RegistryOptions = {
     onigLib: Promise.resolve({
       createOnigScanner: patterns => new OnigScanner(patterns),
       createOnigString: value => new OnigString(value),
@@ -63,31 +70,44 @@ beforeAll(async () => {
       contributions
         .filter(contribution => contribution.injectTo?.includes(scopeName))
         .map(contribution => contribution.scopeName),
+  }
+  registry = new Registry(options)
+  fallbackRegistry = new Registry({
+    ...options,
+    loadGrammar: async scopeName =>
+      scopeName === 'source.stylus' ? null : options.loadGrammar(scopeName),
   })
-  grammar = (await registry.loadGrammarWithConfiguration(
-    'source.mpx',
-    languageIds.mpx,
-    {
+  const loadMpxGrammar = (registry: Registry) =>
+    registry.loadGrammarWithConfiguration('source.mpx', languageIds.mpx, {
       embeddedLanguages: Object.fromEntries(
         Object.entries(mpxContribution.embeddedLanguages!).map(
           ([scope, language]) => [scope, languageIds[language] ?? 8],
         ),
       ),
-    },
-  ))!
+    })
+  grammar = (await loadMpxGrammar(registry))!
+  fallbackGrammar = (await loadMpxGrammar(fallbackRegistry))!
 })
 
-afterAll(() => registry?.dispose())
+afterAll(() => {
+  registry?.dispose()
+  fallbackRegistry?.dispose()
+})
 
 describe('minimap MARK section headers (#117)', () => {
-  it.each(['\n', '\r\n'])(
-    'keeps comment markers at their source positions with %j line endings',
-    newline => {
+  it.each([
+    ['\n', true],
+    ['\r\n', true],
+    ['\n', false],
+  ] as const)(
+    'keeps all eight MARK headers at their source positions (line ending %j, external Stylus grammar %s)',
+    (newline, withStylus) => {
       const lines = tokenize(
         read('./fixtures/minimap-section-headers/marks.mpx').replace(
           /\r?\n/g,
           newline,
         ),
+        withStylus ? grammar : fallbackGrammar,
       )
       const expected = [
         [2, 8],
@@ -222,11 +242,11 @@ describe('minimap region section headers (#117)', () => {
   })
 })
 
-function tokenize(source: string) {
+function tokenize(source: string, syntax = grammar) {
   let stack: StateStack | null = null
   return source.split(/\r?\n/).map(text => {
-    const result = grammar.tokenizeLine(text, stack)
-    const encoded = grammar.tokenizeLine2(text, stack)
+    const result = syntax.tokenizeLine(text, stack)
+    const encoded = syntax.tokenizeLine2(text, stack)
     stack = result.ruleStack
     return { text, tokens: result.tokens, encoded: encoded.tokens }
   })

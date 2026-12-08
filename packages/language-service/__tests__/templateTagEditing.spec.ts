@@ -27,19 +27,14 @@ function withService<T>(
     service: ReturnType<typeof createLanguageService>
     document: TextDocument
     uri: URI
+    autoInsertAt: (offset: number) => Promise<string | undefined>
   }) => Promise<T>,
   autoClosingTags?: boolean,
 ) {
   const uri = URI.file(`/tag-editing-${++fixtureId}.mpx`)
+  const compilerOptions = getDefaultCompilerOptions()
   const language = createLanguage(
-    [
-      createMpxLanguagePlugin<URI>(
-        ts,
-        {},
-        getDefaultCompilerOptions(),
-        uri => uri.fsPath,
-      ),
-    ],
+    [createMpxLanguagePlugin<URI>(ts, {}, compilerOptions, uri => uri.fsPath)],
     createUriMap(),
     () => {},
   )
@@ -54,10 +49,18 @@ function withService<T>(
           | T
           | undefined,
     },
-    {},
+    { mpx: { compilerOptions } },
   )
   const document = TextDocument.create(uri.toString(), 'mpx', 0, text)
-  return run({ service, document, uri }).finally(() => service.dispose())
+  const autoInsertAt = (offset: number) =>
+    service.getAutoInsertSnippet(uri, document.positionAt(offset), {
+      rangeOffset: offset - 1,
+      rangeLength: 0,
+      text: text[offset - 1],
+    })
+  return run({ service, document, uri, autoInsertAt }).finally(() =>
+    service.dispose(),
+  )
 }
 
 function autoInsert(code: string, autoClosingTags?: boolean) {
@@ -67,12 +70,7 @@ function autoInsert(code: string, autoClosingTags?: boolean) {
   const text = marked.replace('|', '')
   return withService(
     text,
-    ({ service, document, uri }) =>
-      service.getAutoInsertSnippet(uri, document.positionAt(offset), {
-        rangeOffset: offset - 1,
-        rangeLength: 0,
-        text: text[offset - 1],
-      }),
+    ({ autoInsertAt }) => autoInsertAt(offset),
     autoClosingTags,
   )
 }
@@ -104,6 +102,30 @@ describe('mapped template tag editing', () => {
   ])('does not insert duplicate or unrelated text for %s', async code => {
     expect(await autoInsert(code)).toBeUndefined()
   })
+
+  it.each(['hover', 'completion'])(
+    'keeps input void and view paired after a template %s',
+    async request => {
+      const text = '<template>\n<input>\n<view>\n</template>'
+      await withService(
+        text,
+        async ({ service, document, uri, autoInsertAt }) => {
+          const input = text.indexOf('<input>')
+          const position = document.positionAt(input + 2)
+          if (request === 'hover') {
+            expect(await service.getHover(uri, position)).toBeDefined()
+          } else {
+            const { items } = await service.getCompletionItems(uri, position)
+            expect(items.some(item => item.label === 'input')).toBe(true)
+          }
+          expect(await autoInsertAt(input + '<input>'.length)).toBeUndefined()
+          expect(
+            await autoInsertAt(text.indexOf('<view>') + '<view>'.length),
+          ).toBe('$0</view>')
+        },
+      )
+    },
+  )
 
   it.each(['<view>|', '<my-card>|', '<view></|'])(
     'honors html.autoClosingTags=false for %s',
