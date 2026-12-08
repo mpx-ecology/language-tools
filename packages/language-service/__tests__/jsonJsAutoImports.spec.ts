@@ -13,25 +13,42 @@ it.each([true, false])(
       )
       // The IDE host loads each JSON module on its first semantic request.
       await p.service.getDiagnostics(p.uri('sibling.mpx'))
+      const realImports = {
+        jsonTitleFactory: 'factory.cjs',
+        jsonTitleAdapter: 'registry.__json.cjs-adapter.cjs',
+        jsonTitleMpxAdapter: 'registry.mpx.__json.cjs-adapter.cjs',
+      }
+      await p.write(
+        realImports.jsonTitleAdapter,
+        'exports.jsonTitleAdapter = () => "adapter"',
+      )
+      await p.write(
+        realImports.jsonTitleMpxAdapter,
+        'exports.jsonTitleMpxAdapter = () => "mpx adapter"',
+      )
       await p.write('ignored.cjs', 'exports.jsonTitleFactory = () => "ignored"')
+      await p.write(
+        'excluded.cjs',
+        'exports.jsonTitleFactory = () => "excluded"',
+      )
       p.setConfiguration('javascript', {
-        preferences: { autoImportFileExcludePatterns: ['./ignored.cjs'] },
+        preferences: {
+          autoImportFileExcludePatterns: ['./ignored.cjs'],
+          autoImportSpecifierExcludeRegexes: [String.raw`excluded\.cjs$`],
+        },
       })
       const source = `<script name="json">
 const shared = require("./shared")
-const title = jsonTitleFactory()
+const title = [jsonTitleFactory(), jsonTitleAdapter(), jsonTitleMpxAdapter()]
 module.exports = { title, shared, hidden: siblingOnly }
 </script>`
       await p.edit('index.mpx', source)
       const uri = p.uri('index.mpx')
       const doc = TextDocument.create(uri.toString(), 'mpx', 1, source)
-      const at = doc.positionAt(
-        source.indexOf('jsonTitleFactory') + 'jsonTitle'.length,
-      )
-
-      const { items } = await p.service.getCompletionItems(uri, at)
-      const importSources = items
-        .flatMap(item => {
+      for (const [label, file] of Object.entries(realImports)) {
+        const at = doc.positionAt(source.indexOf(label) + label.length)
+        const { items } = await p.service.getCompletionItems(uri, at)
+        const importSources = items.flatMap(item => {
           const entry = item.data?.original?.data?.originalItem
           return [
             entry?.source,
@@ -40,16 +57,16 @@ module.exports = { title, shared, hidden: siblingOnly }
             item.labelDetails?.description,
           ]
         })
-        .filter((source): source is string => typeof source === 'string')
-      expect(
-        importSources.filter(source => source.includes('.__json.cjs')),
-      ).toEqual([])
-      const candidates = items.filter(item => item.label === 'jsonTitleFactory')
-      expect(candidates).toHaveLength(1)
-      const resolved = await p.service.resolveCompletionItem(candidates[0]!)
-      expect(
-        resolved.additionalTextEdits?.map(edit => edit.newText).join(''),
-      ).toContain('factory.cjs')
+        expect(
+          importSources.filter(source => source?.endsWith('.mpx.__json.cjs')),
+        ).toEqual([])
+        const candidates = items.filter(item => item.label === label)
+        expect(candidates, `completion from ${file}`).toHaveLength(1)
+        const resolved = await p.service.resolveCompletionItem(candidates[0]!)
+        expect(
+          resolved.additionalTextEdits?.map(edit => edit.newText).join(''),
+        ).toContain(file)
+      }
 
       const diagnostics = (await p.service.getDiagnostics(uri))
         .filter(d => d.code === 2304)
@@ -57,12 +74,12 @@ module.exports = { title, shared, hidden: siblingOnly }
           (a, b) => doc.offsetAt(a.range.start) - doc.offsetAt(b.range.start),
         )
       expect(diagnostics.map(d => doc.getText(d.range))).toEqual([
-        'jsonTitleFactory',
+        ...Object.keys(realImports),
         'siblingOnly',
       ])
       const range = {
         start: diagnostics[0].range.start,
-        end: diagnostics[1].range.end,
+        end: diagnostics[diagnostics.length - 1].range.end,
       }
       const fixes = await p.service.getCodeActions(uri, range, {
         diagnostics,
@@ -71,9 +88,11 @@ module.exports = { title, shared, hidden: siblingOnly }
       const suggestions = JSON.stringify(
         fixes?.map(({ title, edit }) => [title, edit]),
       )
-      expect(suggestions).toContain('factory.cjs')
-      expect(suggestions).not.toContain('.__json.cjs')
+      for (const file of Object.values(realImports))
+        expect(suggestions).toContain(file)
+      expect(suggestions).not.toContain('sibling.mpx.__json.cjs')
       expect(suggestions).not.toContain('ignored.cjs')
+      expect(suggestions).not.toContain('excluded.cjs')
 
       const actions = await p.service.getCodeActions(uri, range, {
         diagnostics,
@@ -81,8 +100,10 @@ module.exports = { title, shared, hidden: siblingOnly }
       })
       expect(actions).toHaveLength(1)
       const addAll = await p.service.resolveCodeAction(actions![0])
-      expect(JSON.stringify(addAll.edit)).toContain('factory.cjs')
-      expect(JSON.stringify(addAll.edit)).not.toContain('.__json.cjs')
+      const combined = JSON.stringify(addAll.edit)
+      for (const file of Object.values(realImports))
+        expect(combined).toContain(file)
+      expect(combined).not.toContain('sibling.mpx.__json.cjs')
     } finally {
       p.dispose()
     }

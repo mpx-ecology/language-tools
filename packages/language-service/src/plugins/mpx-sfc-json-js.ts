@@ -43,15 +43,16 @@ export function create(
             if (section !== 'javascript' && section !== 'typescript')
               return context.env.getConfiguration?.<T>(section, scopeUri)
             const config = await context.env.getConfiguration?.<{
-              preferences?: { autoImportFileExcludePatterns?: string[] }
+              preferences?: { autoImportSpecifierExcludeRegexes?: string[] }
             }>(section, scopeUri)
             return {
               ...config,
               preferences: {
                 ...config?.preferences,
-                autoImportFileExcludePatterns: [
-                  ...(config?.preferences?.autoImportFileExcludePatterns ?? []),
-                  '**/*.__json.cjs',
+                autoImportSpecifierExcludeRegexes: [
+                  ...(config?.preferences?.autoImportSpecifierExcludeRegexes ??
+                    []),
+                  String.raw`\.mpx\.__json\.cjs$`,
                 ],
               },
             } as T

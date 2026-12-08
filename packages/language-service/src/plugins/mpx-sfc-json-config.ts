@@ -114,17 +114,27 @@ export function create(ts: typeof import('typescript')): LanguageServicePlugin {
             // Never offer schema values in a function call or member expression.
             if (hasValue && literalType(ts, value) === undefined) return
             const start = hasValue ? value.getStart(data.ast) : offset
-            let end = hasValue ? value.end : offset
-            if (ts.isStringLiteralLike(value) && value.isUnterminated) {
-              // The parser can absorb the next property or closing brace into the literal.
-              const [partial] = data.ast.text
-                .slice(start + 1, end)
-                .split(/[,}\]\r\n]/, 1)
-              end = start + 1 + partial.trimEnd().length
-              if (offset > end) return
-            }
+            let end: number | undefined = hasValue ? value.end : offset
+            if (ts.isStringLiteralLike(value))
+              end = stringCompletionEnd(ts, data.ast.text, start, value)
+            if (end === undefined || offset < start || offset > end) return
             const editRange = range(start, end)
+            if (editRange.start.line !== editRange.end.line) return
             const quote = hasValue ? data.ast.text[start] : undefined
+            const prefix = data.ast.text.slice(start, offset)
+            let decodedPrefix: string | undefined
+            if (ts.isStringLiteralLike(value) && prefix.includes('\\')) {
+              // Decode only the text before the cursor, even in the middle of a literal.
+              scanner.setText(prefix + quote)
+              const kind = scanner.scan()
+              if (
+                (kind === ts.SyntaxKind.StringLiteral ||
+                  kind === ts.SyntaxKind.NoSubstitutionTemplateLiteral) &&
+                !scanner.isUnterminated() &&
+                scanner.getTextPos() === prefix.length + 1
+              )
+                decodedPrefix = scanner.getTokenValue()
+            }
             const values =
               schema.type === 'boolean' ? [true, false] : (schema.enum ?? [])
             return {
@@ -133,6 +143,12 @@ export function create(ts: typeof import('typescript')): LanguageServicePlugin {
                 const label = formatCompletionValue(candidate, quote)
                 return {
                   label,
+                  filterText:
+                    decodedPrefix !== undefined &&
+                    typeof candidate === 'string' &&
+                    candidate.startsWith(decodedPrefix)
+                      ? prefix + candidate.slice(decodedPrefix.length) + quote
+                      : undefined,
                   kind: CompletionItemKind.Value,
                   textEdit: { range: editRange, newText: label },
                   documentation: {
@@ -241,6 +257,56 @@ export function create(ts: typeof import('typescript')): LanguageServicePlugin {
         },
       }
     },
+  }
+}
+
+function stringCompletionEnd(
+  ts: typeof import('typescript'),
+  text: string,
+  start: number,
+  value: ts.StringLiteralLike,
+) {
+  const contentStart = start + 1
+  const content = text.slice(contentStart, value.end)
+  if (value.isUnterminated) {
+    const [partial] = content.split(/[,}\]\r\n]/, 1)
+    return contentStart + partial.trimEnd().length
+  }
+
+  let comma = content.indexOf(',')
+  if (comma < 0 || !ts.isStringLiteral(value)) return value.end
+
+  // A missing quote can make TS use the next property's opening quote to close this value.
+  const scanner = ts.createScanner(
+    ts.ScriptTarget.Latest,
+    true,
+    ts.LanguageVariant.Standard,
+    text,
+    undefined,
+    value.end - 1,
+  )
+  if (
+    scanner.scan() !== ts.SyntaxKind.StringLiteral ||
+    scanner.scan() !== ts.SyntaxKind.ColonToken
+  )
+    return value.end
+
+  // If the same quote could also close a value before a real delimiter, leave the text alone.
+  scanner.setTextPos(value.end)
+  const next = scanner.scan()
+  if (
+    next === ts.SyntaxKind.CommaToken ||
+    next === ts.SyntaxKind.CloseBraceToken
+  )
+    return
+
+  // Keep the comma that actually introduces the key, including any trivia after it.
+  while (comma !== -1) {
+    scanner.setTextPos(contentStart + comma + 1)
+    scanner.scan()
+    if (scanner.getTokenPos() === value.end - 1)
+      return contentStart + content.slice(0, comma).trimEnd().length
+    comma = content.indexOf(',', comma + 1)
   }
 }
 

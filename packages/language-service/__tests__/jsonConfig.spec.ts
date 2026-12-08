@@ -134,8 +134,16 @@ describe('dynamic JSON config schema guidance', () => {
     ['`bl|`', '`black`', ' }'],
     ["'bl|", "'black'", ' }'],
     ["'b|l", "'black'", ' }'],
+    ["'bl|", "'black'", ", 'component': true }"],
+    ['"bl|', '"black"', ', "component": true }'],
+    ["'b|l", "'black'", ", /* next */ 'component' : true }"],
+    ["'b|l,ue", "'black'", ", /* next, quoted key */ 'component': true }"],
+    ["'bl|, '", "'black'", ", 'component': true }"],
     ['"bl|', '"black"', ', component: true }'],
     ['`bl|', '`black`', '\r\n}'],
+    [String.raw`'b\u006c|'`, "'black'", ' }'],
+    [String.raw`"b\x6c|ue"`, '"black"', ' }'],
+    ['`b\\u006c|`', '`black`', ' }'],
     ['|', '"black"', ' }'],
   ])('replaces %s with %s and preserves %j', async (value, label, tail) => {
     const before = 'module.exports = { navigationBarTextStyle: '
@@ -147,6 +155,8 @@ describe('dynamic JSON config schema guidance', () => {
       const edit = item.textEdit as TextEdit
       expect(edit.newText).toBe(label)
       expect(p.document.getText(edit.range)).toBe(value.replace('|', ''))
+      expect(edit.range.start.line).toBe(p.position.line)
+      expect(edit.range.end.line).toBe(p.position.line)
       const prefix = p.document.getText({
         start: edit.range.start,
         end: p.position,
@@ -160,6 +170,32 @@ describe('dynamic JSON config schema guidance', () => {
       p.service.dispose()
     }
   })
+
+  it.each(['`bl|\n`', '`\r\nbl|`', "'bl|\\\nue'", '|  "blue"'])(
+    'skips an enum replacement outside the cursor line or position in %j',
+    async value => {
+      const p = setup(`module.exports = { navigationBarTextStyle: ${value} }`)
+      try {
+        const { items } = await p.service.getCompletionItems(p.uri, p.position)
+        expect(items.filter(item => item.label.includes('black'))).toEqual([])
+        for (const item of items) {
+          const edit = item.textEdit as TextEdit | undefined
+          if (edit) {
+            expect(edit.range.start.line).toBe(p.position.line)
+            expect(edit.range.end.line).toBe(p.position.line)
+            expect(edit.range.start.character).toBeLessThanOrEqual(
+              p.position.character,
+            )
+            expect(edit.range.end.character).toBeGreaterThanOrEqual(
+              p.position.character,
+            )
+          }
+        }
+      } finally {
+        p.service.dispose()
+      }
+    },
+  )
 
   it.each(["'", '`'])(
     'escapes delimiters and template interpolation in %s completions',
