@@ -1,6 +1,8 @@
 <template>
-  <!-- ✅ 局部 AppPanel 覆盖 app-panel 和类型扩展；补全保留 AppPanel 拼写，只提供 count。 -->
-  <!-- ❌ count 故意传 string，预期 TS2322，hover / F12 指向 local.mpx。 --><app-panel count="{{ 'wrong' }}" /></template>
+  <!-- ✅ 按注册名精确匹配。<AppPanel> 使用局部组件的 count，<app-panel> 使用应用组件的 title。 -->
+  <!-- ❌ count 故意传 string，预期一条 TS2322。在 count 上悬停显示 number，F12 跳到 local.mpx。 -->
+  <AppPanel count="{{ 'wrong' }}" />
+</template>
 <script type="application/json">
 {"usingComponents":{"AppPanel":"../local.mpx"}}
 </script>

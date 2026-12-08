@@ -1,4 +1,4 @@
-<!-- F5 高亮用例。注释里的 </wxs> 应保留注释色，下一行的语句应继续用 JavaScript 高亮。 -->
+<!-- F5 检查 TextMate 高亮。第 4、5 行注释中的 </wxs> 应保留注释色，第 6 行应继续按 JavaScript 高亮。 -->
 <template>
   <wxs module="tool">
     // </wxs> still a comment
@@ -7,3 +7,4 @@
   </wxs>
   <view>Template view</view>
 </template>
+<!-- Mpx 模板编译器在第 4 行注释中的字面量 </wxs> 处结束 WXS 块。第 5、7 行的 </wxs> 因此各有一处预期的 mpx(23)（Invalid end tag）。 -->

@@ -2,8 +2,8 @@
 
 关联 [#150](https://github.com/mpx-ecology/language-tools/issues/150)。使用本 worktree 的独立 F5 Extension Host，等待 watch 完成并执行 Mpx 服务重启；不要操作其他会话的宿主。可关闭 editor.wordBasedSuggestions 排除文本候选。
 
-- `app-a/pages/index.mpx`：✅ `<`、`<app-`、空模板起点均提供 app-panel / local-panel / TypedPanel / typed-panel / typed-dash；不提供未注册的 unused.mpx 或 privateField；接受候选不写 usingComponents。❌ 两处 number title 各报 TS2322；✅ title hover 为 string，属性 F12 回到 panel.mpx，app-panel 标签 F12 也到该文件。
-- `app-a/pages/override.mpx`：✅ 局部 AppPanel 的拼写优先，只提供 count；❌ string count 报 TS2322。
+- 在 `app-a/pages/index.mpx` 的空模板或 `<` 后触发补全，✅ 候选按注册名显示 `app-panel`、`local-panel`、`TypedPanel`、`AppPanel` 和 `typed-dash`。输入 `<app-` 可补全 `app-panel`。未注册的 `unused.mpx` 和 `privateField` 不出现在候选中，接受候选也不会写入 `usingComponents`。❌ 两处传入 number 的 `title` 各报一条 TS2322。✅ 在 `title` 上悬停显示 string，在 `title` 属性或 `app-panel` 标签上按 F12 跳到 `app-a/panel.mpx`。
+- 在 `app-a/pages/override.mpx` 中，✅ `<AppPanel>` 精确匹配局部注册，覆盖类型声明中的同名项，只提供 `count`。`<app-panel>` 仍匹配应用注册，只提供 `title`。❌ 给 `<AppPanel>` 的 `count` 传入 string 会报一条 TS2322。
 - `app-a/sub/pages/index.mpx`：✅ 普通分包继承宿主全局；包入口 app.mpx 的 package-only 不成为候选。Mpx packages 仅贡献 pages/packages，不能合并调试用入口的 usingComponents。
 - `app-b/pages/index.mpx`：✅ 提供 other-panel，其 props 来自 app-b/panel.mpx。GlobalComponents 是 TS 工程级声明，所以 AppPanel/TypedPanel 仍可能出现；AppPanel 的 mustNotLeak 来自类型声明，不是 app-a 的 title。应用 JSON 不跨应用混入。
 - 在 app-a/app.mpx 将 app-panel 改名并将路径改为 ./local.mpx（可不保存）：✅ 页面候选与 props 更新为新名称 / count，关闭并丢弃后恢复。在 globals.d.ts 修改 TypedPanel 类型或增加名称，检查候选和 props 同步更新。恢复所有测试编辑。
