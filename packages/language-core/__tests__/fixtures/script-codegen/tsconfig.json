@@ -1,0 +1,7 @@
+{
+  "extends": "../reference-type-props/tsconfig.json",
+  "compilerOptions": {
+    "noUnusedLocals": true
+  },
+  "include": ["./**/*"]
+}

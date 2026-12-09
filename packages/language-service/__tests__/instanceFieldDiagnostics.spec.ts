@@ -116,11 +116,10 @@ it('returns standalone warnings and related locations in original user documents
         expect(info.location.range.start.line).toBeGreaterThan(2)
       }
     }
-    const typed = await service.fixed.getDiagnostics(
+    const conflicts = await service.fixed.getDiagnostics(
       URI.file(service.fixture.file('typed.mpx')),
     )
-    const conflicts = typed.filter(d => d.code === 5001)
-    expect(conflicts).toHaveLength(2)
+    expect(conflicts.map(d => d.code)).toEqual([5001, 5001])
     expect(
       conflicts
         .flatMap(d => d.relatedInformation ?? [])

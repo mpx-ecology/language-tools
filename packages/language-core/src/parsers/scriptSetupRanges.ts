@@ -49,7 +49,9 @@ type DefineSlots = CallExpressionRange & {
   statement: TextRange
 }
 
-type DefineExpose = CallExpressionRange
+type DefineExpose = CallExpressionRange & {
+  argNode?: ts.Expression
+}
 
 type DefineOptions = CallExpressionRange
 
@@ -315,7 +317,10 @@ export function parseScriptSetupRanges(
           statement: getStatementRange(ts, parents, node, ast),
         }
       } else if (mpxCompilerOptions.macros.defineExpose.includes(callText)) {
-        defineExpose = parseCallExpression(node)
+        defineExpose = {
+          ...parseCallExpression(node),
+          argNode: node.arguments[0],
+        }
       } else if (
         mpxCompilerOptions.macros.defineOptions.includes(callText) &&
         node.arguments.length
