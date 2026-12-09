@@ -43,7 +43,8 @@ export function create(
     useDefaultDataProvider: false,
   })
 
-  let htmlBuiltinData = [html.getDefaultHTMLDataProvider()]
+  const defaultHtmlData = html.getDefaultHTMLDataProvider()
+  let htmlBuiltinData = createHtmlBuiltinProvider()
   let extraCustomData: html.IHTMLDataProvider[] = []
   let attributeAlias: { tag: string; names: string[] } | undefined
   const builtinProvider: html.IHTMLDataProvider = {
@@ -73,7 +74,7 @@ export function create(
     documentSelector: ['html'],
     useDefaultDataProvider: false,
     getCustomData() {
-      return [...extraCustomData, builtinProvider, ...htmlBuiltinData]
+      return [...extraCustomData, builtinProvider, htmlBuiltinData]
     },
     onDidChangeCustomData,
     async getFormattingOptions(_document, options, context) {
@@ -518,24 +519,31 @@ export function create(
     },
   }
 
+  function createHtmlBuiltinProvider(
+    extraData?: html.IHTMLDataProvider,
+  ): html.IHTMLDataProvider {
+    const customTags = new Set(extraData?.provideTags().map(tag => tag.name))
+    const tags = defaultHtmlData
+      .provideTags()
+      .filter(
+        tag => !mpxBuiltinTagsSet.has(tag.name) && !customTags.has(tag.name),
+      )
+    return {
+      getId: () => defaultHtmlData.getId(),
+      isApplicable: id => defaultHtmlData.isApplicable(id),
+      provideTags: () => tags,
+      provideAttributes: tag => defaultHtmlData.provideAttributes(tag),
+      // Mpx defines its own button type values.
+      provideValues: (tag, attr) =>
+        tag.toLowerCase() === 'button' && attr.toLowerCase() === 'type'
+          ? []
+          : defaultHtmlData.provideValues(tag, attr),
+    }
+  }
+
   function updateExtraCustomData(extraData: html.IHTMLDataProvider) {
-    /**
-     * 去除 HTML 内置标签中与 Mpx 内置标签以及自定义组件同名的标签，
-     * 比如 <input>、<button>、<form> ..
-     * 避免补全出现重复标签以及 hover 优先级问题
-     */
-    const htmlBuiltinData2 = html.getDefaultHTMLDataProvider()
-    // @ts-ignore
-    htmlBuiltinData2._tags = htmlBuiltinData2._tags.filter(
-      (htmlTag: html.ITagData) =>
-        !mpxBuiltinTagsSet.has(htmlTag.name) &&
-        !extraData.provideTags().some(tag => tag.name === htmlTag.name),
-    )
-    // @ts-ignore
-    // 避免 html button type 补全时出现 bt 的 valueSet 冲突
-    delete htmlBuiltinData2._valueSetMap?.['bt']
+    htmlBuiltinData = createHtmlBuiltinProvider(extraData)
     extraCustomData = [extraData]
-    htmlBuiltinData = [htmlBuiltinData2]
     onDidChangeCustomDataListeners.forEach(l => l())
   }
 
