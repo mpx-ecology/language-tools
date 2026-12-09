@@ -3,6 +3,20 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+# [1.28.0](https://github.com/mpx-ecology/language-tools/compare/v1.26.2...v1.28.0) (2026-12-09)
+
+### Bug Fixes
+
+* **language-core:** namespace global __MPX_VLS_* helpers to avoid vue.volar conflicts ([cf9abfd](https://github.com/mpx-ecology/language-tools/commit/cf9abfddaa566c22b9cbcd6f4b85a930c40c7c03))
+* **typescript-plugin:** address PR [#211](https://github.com/mpx-ecology/language-tools/issues/211) review comments ([b1b45af](https://github.com/mpx-ecology/language-tools/commit/b1b45af6f582f64073504bdd3ba52a4b35c9e808))
+* **typescript-plugin:** filter __MPX_VLS_* internals and preserve user fields ([e3cd19d](https://github.com/mpx-ecology/language-tools/commit/e3cd19d118ee50b2229d173819b8572ba1639f9c))
+* **typescript-plugin:** preserve closed component registrations ([b94056a](https://github.com/mpx-ecology/language-tools/commit/b94056a7992f4a671630de7c852598d6ac3b59f3))
+* **typescript-plugin:** prevent recursion and align diagnostic locations ([1bf1e7e](https://github.com/mpx-ecology/language-tools/commit/1bf1e7e2063fcc7c317f977019362070a9c18b10))
+
+### Performance Improvements
+
+* **typescript-plugin:** lazy-hydrate closed .mpx files, deduplicate symlinks, and speed up cold start ([bac9b2c](https://github.com/mpx-ecology/language-tools/commit/bac9b2c8525f7afa9eb17978fb406ce0c51eb1ab))
+
 ## [1.26.2](https://github.com/mpx-ecology/language-tools/compare/v1.26.1...v1.26.2) (2026-12-07)
 
 ### Bug Fixes

@@ -3,6 +3,17 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+# [1.28.0](https://github.com/mpx-ecology/language-tools/compare/v1.26.2...v1.28.0) (2026-12-09)
+
+### Bug Fixes
+
+* **language-core:** preserve script exports and inline boundaries ([d3832f1](https://github.com/mpx-ecology/language-tools/commit/d3832f16844b11c07700021e97b150551d871982))
+* **language-service:** fix JSON enum, import and path completions ([6abdd69](https://github.com/mpx-ecology/language-tools/commit/6abdd69f118f098262b3a1c8774f7ee0271d8934))
+* **language-service:** guard JSON enum edits and virtual imports ([daa9fec](https://github.com/mpx-ecology/language-tools/commit/daa9fecc22aeda206b28054e948e56f74cd37a52))
+* **language-service:** stabilize template tags and Stylus highlighting ([96390df](https://github.com/mpx-ecology/language-tools/commit/96390df1efcd71beecc9a5111dbebdb3722acbd5))
+* **typescript-plugin:** preserve closed component registrations ([b94056a](https://github.com/mpx-ecology/language-tools/commit/b94056a7992f4a671630de7c852598d6ac3b59f3))
+* **typescript-plugin:** prevent recursion and align diagnostic locations ([1bf1e7e](https://github.com/mpx-ecology/language-tools/commit/1bf1e7e2063fcc7c317f977019362070a9c18b10))
+
 ## [1.26.2](https://github.com/mpx-ecology/language-tools/compare/v1.26.1...v1.26.2) (2026-12-07)
 
 **Note:** Version bump only for package @mpxjs/language-service
