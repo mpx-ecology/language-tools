@@ -8,5 +8,5 @@
     "allowJs": true,
     "noEmit": true
   },
-  "include": ["**/*.mpx"]
+  "include": ["**/*.mpx", "./env.d.ts"]
 }
