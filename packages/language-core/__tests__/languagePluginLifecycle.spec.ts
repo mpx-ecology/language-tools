@@ -11,11 +11,40 @@ import {
   createMpxLanguagePlugin,
   createPlugins,
   createUsingComponentsPathResolver,
+  decorateMpxLanguageServiceHost,
   getDefaultCompilerOptions,
   tsCodegen,
 } from '../src'
 
 const snapshot = ts.ScriptSnapshot.fromString('<template><view /></template>')
+
+it('uses the base version only for the file whose version is already being read', () => {
+  const host = {
+    getScriptVersion: (file: string) => file,
+  }
+  const versions: string[] = []
+  const getExternalFilesVersion = vi.fn(
+    (file?: string, onChange?: (file: string) => void) => {
+      if (file === '/page.mpx') onChange?.(file)
+      return 'external'
+    },
+  )
+  decorateMpxLanguageServiceHost(host, { getExternalFilesVersion }, file => {
+    versions.push(
+      host.getScriptVersion(file),
+      host.getScriptVersion('/app.mpx'),
+    )
+  })
+  expect(host.getScriptVersion('/page.mpx')).toBe('/page.mpx:external')
+  expect(versions).toEqual(['/page.mpx', '/app.mpx:external'])
+  getExternalFilesVersion.mockImplementationOnce(() => {
+    throw new Error('failed to read dependencies')
+  })
+  expect(() => host.getScriptVersion('/page.mpx')).toThrow(
+    'failed to read dependencies',
+  )
+  expect(host.getScriptVersion('/page.mpx')).toBe('/page.mpx:external')
+})
 
 it('releases old service script snapshots while a caller can still compare a retained version', () => {
   class OldSnapshotMarker {}

@@ -4,6 +4,7 @@ import * as ts from 'typescript'
 import * as vm from 'node:vm'
 import type { IRequests } from '../../typescript-plugin/src/requests'
 import {
+  type FileStat,
   createLanguage,
   createLanguageService,
   createUriMap,
@@ -33,7 +34,7 @@ function setup(
   extraFiles: Record<string, string | undefined> = {},
   options: ts.CompilerOptions = {},
   file = 'page.mpx',
-  knownNames?: string[] | (() => Promise<string[]>),
+  knownNames?: string[] | ((missingApps?: string[]) => Promise<string[]>),
 ) {
   const uri = URI.file(path.join(root, file))
   const files = new Map(
@@ -42,6 +43,9 @@ function setup(
       text,
     ]),
   )
+  const openDocuments = createUriMap<TextDocument>()
+  const cachedDiskSnapshots = createUriMap<ts.IScriptSnapshot>()
+  const cachedFiles = createUriMap<{ text: string; stat: FileStat }>()
   const language = createLanguage(
     [
       createMpxLanguagePlugin<URI>(
@@ -52,7 +56,12 @@ function setup(
       ),
     ],
     createUriMap(),
-    () => {},
+    (uri, includeFsFiles) => {
+      const snapshot = cachedDiskSnapshots.get(uri)
+      if (!snapshot) return
+      if (includeFsFiles) language.scripts.set(uri, snapshot, 'mpx')
+      else language.scripts.delete(uri)
+    },
   )
   let onChange:
     | ((params: vscode.DidChangeWatchedFilesParams) => void)
@@ -60,6 +69,30 @@ function setup(
   const disposeWatcher = vi.fn()
   const readFile = (uri: URI) =>
     files.has(uri.fsPath) ? files.get(uri.fsPath) : ts.sys.readFile(uri.fsPath)
+  const stat = (uri: URI): FileStat | undefined => {
+    if (files.has(uri.fsPath)) {
+      const text = files.get(uri.fsPath)
+      return text === undefined
+        ? undefined
+        : { type: 1, ctime: 0, mtime: 0, size: text.length }
+    }
+    if (
+      [...files].some(
+        ([name, text]) =>
+          text !== undefined && name.startsWith(uri.fsPath + path.sep),
+      )
+    )
+      return { type: 2, ctime: 0, mtime: 0, size: 0 }
+    const entry = fs.statSync(uri.fsPath, { throwIfNoEntry: false })
+    return (
+      entry && {
+        type: entry.isDirectory() ? 2 : 1,
+        ctime: entry.ctimeMs,
+        mtime: entry.mtimeMs,
+        size: entry.size,
+      }
+    )
+  }
   const readDirectory = vi.fn((uri: URI): [string, number][] => {
     let entries: [string, number][] = []
     if (fs.existsSync(uri.fsPath))
@@ -85,8 +118,13 @@ function setup(
         () =>
           knownNames
             ? ({
-                getComponentNames: async () =>
-                  typeof knownNames === 'function' ? knownNames() : knownNames,
+                getComponentNames: async (
+                  _file: string,
+                  missingApps?: string[],
+                ) =>
+                  typeof knownNames === 'function'
+                    ? knownNames(missingApps)
+                    : knownNames,
               } as unknown as IRequests)
             : undefined,
         ts,
@@ -99,20 +137,8 @@ function setup(
         return { dispose: disposeWatcher }
       },
       fs: {
-        readFile,
-        stat: uri => {
-          try {
-            const stat = fs.statSync(uri.fsPath)
-            return {
-              type: stat.isDirectory() ? 2 : 1,
-              ctime: 0,
-              mtime: stat.mtimeMs,
-              size: stat.size,
-            }
-          } catch {
-            return undefined
-          }
-        },
+        readFile: uri => cachedFiles.get(uri)?.text ?? readFile(uri),
+        stat: uri => cachedFiles.get(uri)?.stat ?? stat(uri),
         readDirectory,
       },
     },
@@ -120,6 +146,8 @@ function setup(
       mpx: {
         compilerOptions: getDefaultCompilerOptions(),
         typescriptCompilerOptions: options,
+        getOpenDocument: uri => openDocuments.get(uri),
+        stat,
       },
     },
   )
@@ -132,6 +160,7 @@ function setup(
     const text = marked.replace('|', '')
     language.scripts.set(uri, ts.ScriptSnapshot.fromString(text), 'mpx')
     document = TextDocument.create(uri.toString(), 'mpx', version++, text)
+    openDocuments.set(uri, document)
   }
   update(marked)
   return {
@@ -139,6 +168,12 @@ function setup(
     uri,
     language,
     files,
+    cacheClosedFile(uri: URI, cacheFileSystem = false) {
+      const text = readFile(uri)!
+      cachedDiskSnapshots.set(uri, ts.ScriptSnapshot.fromString(text))
+      if (cacheFileSystem) cachedFiles.set(uri, { text, stat: stat(uri)! })
+    },
+    openDocuments,
     update,
     readDirectory,
     disposeWatcher,
@@ -467,16 +502,45 @@ describe('mapped workspace component registration', () => {
     expect(test.disposeWatcher).toHaveBeenCalledOnce()
   })
 
+  it.each([false, true])(
+    'drops a deleted candidate on the first completion before the watcher fires (cached filesystem: %s)',
+    async cachedFs => {
+      const directory = fs.mkdtempSync(path.join(root, 'registration-'))
+      const file = path.join(directory, 'temporary-card.mpx')
+      const uri = URI.file(file)
+      try {
+        if (cachedFs) fs.writeFileSync(file, component)
+        const test = setup(
+          '<template><temporary-| /></template>',
+          cachedFs ? {} : { [path.relative(root, file)]: component },
+        )
+        test.cacheClosedFile(uri, cachedFs)
+        const labels = async () =>
+          auto(await test.complete()).map(item => item.label)
+        expect(await labels()).toContain('temporary-card')
+        const scans = test.readDirectory.mock.calls.length
+        if (cachedFs) fs.unlinkSync(file)
+        else test.files.set(file, undefined)
+        expect(await labels()).not.toContain('temporary-card')
+        expect(test.readDirectory).toHaveBeenCalledTimes(scans)
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true })
+      }
+    },
+  )
+
   it('reads unsaved candidate snapshots instead of cached disk content', async () => {
     const test = setup('<template><demo-ca| /></template>')
     expect(auto(await test.complete())).toHaveLength(1)
     const candidate = URI.file(path.join(root, 'components/demo-card.mpx'))
-    test.language.scripts.set(
+    test.openDocuments.set(
       candidate,
-      ts.ScriptSnapshot.fromString(
+      TextDocument.create(
+        candidate.toString(),
+        'mpx',
+        1,
         '<script type="application/json">{ "component": false }</script>',
       ),
-      'mpx',
     )
     expect(auto(await test.complete())).toEqual([])
   })
@@ -486,15 +550,89 @@ describe('mapped workspace component registration', () => {
       'app.mpx': '<script type="application/json">{}</script>',
     })
     expect(auto(await test.complete())).toHaveLength(1)
-    test.language.scripts.set(
-      URI.file(path.join(root, 'app.mpx')),
-      ts.ScriptSnapshot.fromString(
+    const uri = URI.file(path.join(root, 'app.mpx'))
+    test.openDocuments.set(
+      uri,
+      TextDocument.create(
+        uri.toString(),
+        'mpx',
+        1,
         '<script type="application/json">{ "usingComponents": { "demo-card": "./components/demo-card" } }</script>',
       ),
-      'mpx',
     )
     expect(auto(await test.complete())).toEqual([])
   })
+
+  it('preserves closed app and candidate script identities through completion and quick fix', async () => {
+    const app = '<script type="application/json">{}</script>'
+    const test = setup('<template><demo-card| /></template>', {
+      'app.mpx': app,
+    })
+    const appUri = URI.file(path.join(root, 'app.mpx'))
+    const candidate = URI.file(path.join(root, 'components/demo-card.mpx'))
+    test.cacheClosedFile(appUri)
+    test.cacheClosedFile(candidate)
+    const appScript = test.language.scripts.get(appUri)!
+    const componentScript = test.language.scripts.get(candidate)!
+    expect(appScript.generated).toBeDefined()
+    expect(componentScript.generated).toBeDefined()
+    const lookup = vi.spyOn(test.language.scripts, 'get')
+    const item = auto(await test.complete()).find(
+      item => item.label === 'demo-card',
+    )!
+    expect(
+      (await test.resolve(item)).additionalTextEdits?.length,
+    ).toBeGreaterThan(0)
+    expect((await test.actions())[0].edit).toBeDefined()
+    expect(lookup.mock.calls.map(([uri]) => uri.fsPath)).not.toContain(
+      candidate.fsPath,
+    )
+    expect(lookup.mock.calls.map(([uri]) => uri.fsPath)).not.toContain(
+      appUri.fsPath,
+    )
+    expect(test.language.scripts.get(appUri)).toBe(appScript)
+    expect(test.language.scripts.get(candidate)).toBe(componentScript)
+  })
+
+  it.each(['nested/page.mpx', 'page.mpx'])(
+    'restores candidates for %s immediately after a closed nested app is deleted',
+    async file => {
+      const app =
+        '<script type="application/json">{"usingComponents":{"nested-card":"./nested-card"}}</script>'
+      const appUri = URI.file(path.join(root, 'nested/app.mpx'))
+      const test = setup(
+        '<template><nested-card| /></template>',
+        {
+          'app.mpx': '<script type="application/json">{}</script>',
+          'nested/app.mpx': app,
+          'nested/nested-card.mpx': component,
+        },
+        {},
+        file,
+        async missingApps =>
+          file === 'nested/page.mpx' &&
+          !missingApps?.includes(appUri.fsPath.replace(/\\/g, '/'))
+            ? ['nested-card']
+            : [],
+      )
+      test.cacheClosedFile(appUri, true)
+      const labels = async () =>
+        auto(await test.complete()).map(item => item.label)
+      expect(await labels()).not.toContain('nested-card')
+      // Both Volar's script and its last directory listing can outlive the file.
+      test.files.set(appUri.fsPath, undefined)
+      expect(
+        (await test.complete()).filter(item => item.label === 'nested-card'),
+      ).toEqual([
+        expect.objectContaining({ detail: '自动注册 usingComponents' }),
+      ])
+      test.openDocuments.set(
+        appUri,
+        TextDocument.create(appUri.toString(), 'mpx', 1, app),
+      )
+      expect(await labels()).not.toContain('nested-card')
+    },
+  )
 
   it('does not reuse an edit after the source document changes', async () => {
     const test = setup('<template><demo-ca| /></template>')

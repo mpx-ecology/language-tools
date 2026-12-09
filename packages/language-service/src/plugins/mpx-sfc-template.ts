@@ -404,9 +404,20 @@ export function create(
           )
           if (!isCustomDataRequestCurrent(customData.updateId, token)) return
           if (components) {
+            // A stale app registration from the HTML/TS providers can appear
+            // alongside the live auto-registration until their watchers run.
+            const candidates = new Set(components.items.map(item => item.label))
             return {
               isIncomplete: true,
-              items: [...(htmlComplete?.items ?? []), ...components.items],
+              items: [
+                ...(htmlComplete?.items ?? []).filter(
+                  item =>
+                    !candidates.has(item.label) ||
+                    (!customData.applicationComponents?.has(item.label) &&
+                      !customData.typeComponents.includes(item.label)),
+                ),
+                ...components.items,
+              ],
             }
           }
           return htmlComplete

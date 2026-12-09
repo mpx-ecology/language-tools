@@ -142,12 +142,7 @@ describe('template diagnostic messages', () => {
     try {
       for (const diagnostic of diagnostics) {
         expect(
-          transformTemplateDiagnostic(
-            ts,
-            service.language,
-            id => id,
-            diagnostic,
-          ),
+          transformTemplateDiagnostic(ts, service.language, diagnostic),
         ).toEqual(diagnostic)
       }
       expect(lookup).not.toHaveBeenCalled()
@@ -231,12 +226,7 @@ describe('template diagnostic messages', () => {
         },
       ],
     }
-    const result = transformTemplateDiagnostic(
-      ts,
-      service.language,
-      id => id,
-      diagnostic,
-    )
+    const result = transformTemplateDiagnostic(ts, service.language, diagnostic)
     expect(ts.flattenDiagnosticMessageText(result.messageText, '\n')).toBe(
       "Outer message\n  'optionalUser' is possibly 'undefined'.",
     )

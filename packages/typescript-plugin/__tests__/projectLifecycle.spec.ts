@@ -3,9 +3,19 @@ import os from 'node:os'
 import path from 'node:path'
 import { queryObjects } from 'node:v8'
 import * as ts from 'typescript'
-import { describe, expect, it } from 'vitest'
-import { MpxVirtualCode } from '@mpxjs/language-core'
+import { describe, expect, it, vi } from 'vitest'
+import {
+  FileMap,
+  MpxVirtualCode,
+  createLanguage,
+  createMpxLanguagePlugin,
+  getDefaultCompilerOptions,
+} from '@mpxjs/language-core'
 import pluginFactory from '../src/index'
+import {
+  transformTemplateDiagnostic,
+  tsServerDiagnosticSources,
+} from '../src/utils/diagnostics'
 
 const noop = () => {}
 const nullLogger: ts.server.Logger = {
@@ -58,6 +68,7 @@ function createTsServerSession(
   )
   setup?.(root)
 
+  const timers = new Set<ReturnType<typeof setTimeout>>()
   const serverHost: ts.server.ServerHost = {
     ...ts.sys,
     args: [],
@@ -65,8 +76,18 @@ function createTsServerSession(
     useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames,
     write: noop,
     writeOutputIsTTY: () => false,
-    setTimeout,
-    clearTimeout,
+    setTimeout(callback, ms, ...args) {
+      const timer = setTimeout(() => {
+        timers.delete(timer)
+        callback(...args)
+      }, ms)
+      timers.add(timer)
+      return timer
+    },
+    clearTimeout(timer) {
+      timers.delete(timer)
+      clearTimeout(timer)
+    },
     setImmediate,
     clearImmediate,
     watchFile: () => ({ close: noop }),
@@ -156,6 +177,7 @@ function createTsServerSession(
         type: 'request',
         command: 'exit',
       })
+      for (const timer of timers) clearTimeout(timer)
       fs.rmSync(root, { recursive: true, force: true })
     },
   }
@@ -204,6 +226,250 @@ const baseTsconfig = JSON.stringify({
 })
 
 describe('typescript-plugin lossless semantics and project close lifecycle', () => {
+  it.each([false, true])(
+    'uses host file identity for related diagnostic locations without syncing (case sensitive: %s)',
+    caseSensitive => {
+      const hostTs = {
+        ...ts,
+        sys: { ...ts.sys, useCaseSensitiveFileNames: caseSensitive },
+      }
+      const options = getDefaultCompilerOptions()
+      options.__setupedGlobalTypes = {
+        absolutePath: '/node_modules/.mpx-global-types/mpx-global-types.d.ts',
+      }
+      const plugin = createMpxLanguagePlugin(
+        hostTs,
+        {},
+        options,
+        (name: string) => name,
+        undefined,
+        true,
+        { serviceScriptOnly: true },
+      )
+      const sync = vi.fn()
+      const language = createLanguage(
+        [plugin],
+        new FileMap(caseSensitive),
+        sync,
+      )
+      tsServerDiagnosticSources.set(language, plugin.getVirtualCode)
+      const registered = '/src/child.mpx'
+      const inProgram = '/src/Child.mpx'
+      const text =
+        '<script setup lang="ts">\ndefineProps<{\n  count: number\n}>()\n</script>'
+      try {
+        const root = language.scripts.set(
+          registered,
+          ts.ScriptSnapshot.fromString(text),
+          'mpx',
+        )!.generated!.root
+        const generated =
+          plugin.typescript!.getServiceScript(root)!.code.snapshot
+        const file = ts.createSourceFile(
+          inProgram,
+          generated.getText(0, generated.getLength()),
+          ts.ScriptTarget.Latest,
+        )
+        const start = text.indexOf('count')
+        expect(file.getLineAndCharacterOfPosition(start).line).toBe(0)
+        sync.mockClear()
+        const diagnostic: ts.Diagnostic = {
+          category: ts.DiagnosticCategory.Error,
+          code: 2322,
+          file: undefined,
+          start: undefined,
+          length: undefined,
+          messageText: 'Type mismatch',
+          relatedInformation: [
+            {
+              category: ts.DiagnosticCategory.Message,
+              code: 18048,
+              file,
+              start,
+              length: 5,
+              messageText: "'__MPX_ctx.count' is possibly 'undefined'.",
+            },
+          ],
+        }
+        const related = transformTemplateDiagnostic(
+          hostTs,
+          language,
+          diagnostic,
+        ).relatedInformation![0]
+        expect(plugin.getVirtualCode(inProgram)).toBe(
+          caseSensitive ? undefined : root,
+        )
+        expect(related.file!.fileName).toBe(inProgram)
+        if (caseSensitive) expect(related.file).toBe(file)
+        else {
+          expect(
+            ts.getLineAndCharacterOfPosition(related.file!, related.start!),
+          ).toEqual({ line: 2, character: 2 })
+          expect(
+            ts.getLineAndCharacterOfPosition(
+              related.file!,
+              related.start! + related.length!,
+            ),
+          ).toEqual({ line: 2, character: 7 })
+        }
+        expect(sync).not.toHaveBeenCalled()
+      } finally {
+        plugin.dispose()
+      }
+    },
+  )
+
+  it('drops names supplied only by a deleted app from registration suggestions', () => {
+    const appNames = ['from-app', 'local-card', 'script-card', 'typed-card']
+    const registrations = Object.fromEntries(
+      appNames.map(name => [name, './child.mpx']),
+    )
+    const env = createTsServerSession({
+      'tsconfig.json': baseTsconfig,
+      'src/app.mpx': `<script type="application/json">${JSON.stringify({ usingComponents: registrations })}</script>`,
+      'src/child.mpx': '<script setup lang="ts">defineExpose({})</script>',
+      'src/globals.d.ts': `import Child from './child.mpx'
+declare module '@mpxjs/core' { interface GlobalComponents { 'typed-card': typeof Child } }`,
+      'src/page.mpx': `<template><view /></template>
+<script setup lang="ts">
+import Child from './child.mpx'
+defineOptions({ components: { 'script-card': Child } })
+</script>
+<script type="application/json">{"usingComponents":{"local-card":"./child.mpx"}}</script>`,
+    })
+    try {
+      env.open('src/page.mpx')
+      const page = env.filePath('src/page.mpx')
+      const app = env.filePath('src/app.mpx')
+      expect(env.send<string[]>('_mpx:getComponentNames', [page])).toEqual(
+        expect.arrayContaining(appNames),
+      )
+      fs.unlinkSync(app)
+      const names = env.send<string[]>('_mpx:getComponentNames', [page, [app]])
+      expect(names).not.toContain('from-app')
+      expect(names).toEqual(
+        expect.arrayContaining(['local-card', 'script-card', 'typed-card']),
+      )
+    } finally {
+      env.dispose()
+    }
+  })
+
+  it.each(['file version', 'project changes'])(
+    'evicts a deleted consumer while checking %s and keeps the project usable',
+    trigger => {
+      const app = '<script type="application/json">{}</script>'
+      const page = '<template><view /></template>'
+      const env = createTsServerSession({
+        'tsconfig.json': baseTsconfig,
+        'src/app.mpx': app,
+        'src/temporary.mpx': page,
+        'src/entry.ts': 'export const count: number = "bad"\n',
+      })
+      try {
+        env.open('src/entry.ts')
+        env.open('src/app.mpx')
+        env.open('src/temporary.mpx')
+        const project = env.getProject('src/entry.ts')
+        const temporary = env.filePath('src/temporary.mpx')
+        const appFile = env.filePath('src/app.mpx')
+        expect(project.getScriptSnapshot(temporary)).toBeDefined()
+        fs.unlinkSync(temporary)
+        env.close('src/temporary.mpx')
+        expect(project.getScriptInfo(temporary)).toBeUndefined()
+
+        // Sync just the changed app. Its deleted consumer still has a Volar
+        // virtual code when tsserver next asks for the consumer's version.
+        const insertion = env.lineCol(app, '{}', 1)
+        env.send('change', {
+          file: appFile,
+          ...insertion,
+          endLine: insertion.line,
+          endOffset: insertion.offset,
+          insertString: '"pages":[]',
+        })
+        project.getScriptSnapshot(appFile)
+        if (trigger === 'file version') project.getScriptVersion(temporary)
+        else project.getLanguageService(false)
+        expect(project.getScriptVersion(temporary)).toBe(
+          project.getScriptVersion(env.filePath('src/never-created.mpx')),
+        )
+        project.updateGraph()
+        const diagnostics = env.send<ts.server.protocol.Diagnostic[]>(
+          'semanticDiagnosticsSync',
+          { file: env.filePath('src/entry.ts') },
+        )
+        expect(diagnostics.map(diagnostic => diagnostic.code)).toContain(2322)
+      } finally {
+        env.dispose()
+      }
+    },
+  )
+
+  it.each([false, true])(
+    'reports cross-file related spans at the exact Mpx prop declarations (custom plugin: %s)',
+    customPlugin => {
+      const child = `<script setup lang="ts">
+defineProps({
+  title: String,
+  count: Number,
+})
+</script>
+<script type="application/json">{"component":true}</script>`
+      const page = `<template>
+  <child title="{{ 123 }}" count="{{ 'bad' }}" />
+</template>
+<script setup lang="ts">defineExpose({})</script>
+<script type="application/json">{"usingComponents":{"child":"./child.mpx"}}</script>`
+      const config = JSON.parse(baseTsconfig)
+      if (customPlugin) config.mpxCompilerOptions.plugins = ['./custom.cjs']
+      const env = createTsServerSession({
+        'tsconfig.json': JSON.stringify(config),
+        'custom.cjs': 'module.exports = () => ({ name: "custom" })',
+        'src/child.mpx': child,
+        'src/page.mpx': page,
+      })
+      try {
+        env.open('src/page.mpx')
+        const childFile = env.filePath('src/child.mpx')
+        const pageFile = env.filePath('src/page.mpx')
+        const service = env.getProject('src/page.mpx').getLanguageService()
+        const program = service.getProgram()!
+        const generated = program.getSourceFile(childFile)!
+        const generatedText = generated.text
+        const generatedLines = generated.getLineStarts()
+        const diagnostics = env.send<ts.server.protocol.Diagnostic[]>(
+          'semanticDiagnosticsSync',
+          { file: pageFile },
+        )
+        const spans = diagnostics
+          .filter(d => d.code === 2322)
+          .flatMap(d => d.relatedInformation ?? [])
+          .map(info => info.span)
+        expect(spans).toEqual(
+          ['title: String', 'count: Number'].map(declaration => ({
+            file: childFile,
+            start: env.lineCol(child, declaration, 0),
+            end: env.lineCol(child, declaration, declaration.length),
+          })),
+        )
+        const errors = service
+          .getSemanticDiagnostics(pageFile)
+          .filter(d => d.code === 2322)
+        expect(errors[0].file?.text).toBe(page)
+        expect(errors[1].file).toBe(errors[0].file)
+        expect(errors[0].relatedInformation?.[0].file?.text).toBe(child)
+        expect(errors[1].relatedInformation?.[0].file).toBe(
+          errors[0].relatedInformation?.[0].file,
+        )
+        expect(generated.text).toBe(generatedText)
+        expect(generated.getLineStarts()).toBe(generatedLines)
+      } finally {
+        env.dispose()
+      }
+    },
+  )
+
   it('preserves full cross-file diagnostics, ref contracts, renames, organizeImports, and transitive refs with closed .mpx files', async () => {
     await new Promise(resolve => setTimeout(resolve, 50))
     expect(queryObjects(MpxVirtualCode, { format: 'count' })).toBe(0)

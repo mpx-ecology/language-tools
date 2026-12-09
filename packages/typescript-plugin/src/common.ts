@@ -110,7 +110,7 @@ export function proxyLanguageServiceForMpx<T>(
       case 'getSuggestionDiagnostics':
         return (fileName: string) => {
           const diagnostics = target[p](fileName).map(diagnostic =>
-            transformTemplateDiagnostic(ts, language, asScriptId, diagnostic),
+            transformTemplateDiagnostic(ts, language, diagnostic),
           )
           const scriptId = asScriptId(fileName.replace(windowsPathReg, '/'))
           if (p === 'getSemanticDiagnostics') {

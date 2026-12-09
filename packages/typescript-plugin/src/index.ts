@@ -14,6 +14,7 @@ import { getElementNames } from './requests/getElementNames'
 import { getImportPathForFile } from './requests/getImportPathForFile'
 import { getPropertiesAtLocation } from './requests/getPropertiesAtLocation'
 import { getCompletionAtPostion } from './requests/getCompletion'
+import { tsServerDiagnosticSources } from './utils/diagnostics'
 import { createProjectGraphScope } from './utils/projectGraph'
 
 const windowsPathReg = /\\/g
@@ -63,11 +64,21 @@ const basePluginFactory = createLanguageServicePlugin((ts, info) => {
   return {
     languagePlugins: [languagePlugin],
     setup: language => {
+      tsServerDiagnosticSources.set(language, languagePlugin.getVirtualCode)
       let timer: ReturnType<typeof setInterval> | undefined
       const syncedAppVersions = new Map<string, string | undefined>()
       const markAssociationDirtyIfPresent = (fileName: string) => {
-        if (!languagePlugin.hasVirtualCode(fileName)) return
-        const source = language.scripts.get(fileName)
+        const code = languagePlugin.getVirtualCode(fileName)
+        if (!code) return
+        if (
+          !info.project.getScriptInfo(fileName) &&
+          !info.project.fileExists(fileName)
+        ) {
+          language.scripts.delete(fileName)
+          return
+        }
+        // Syncing the script here would ask tsserver for the version we are computing.
+        const source = language.scripts.fromVirtualCode(code)
         if (source) source.isAssociationDirty = true
       }
       const getAppVersion = (fileName: string) => {
@@ -109,8 +120,7 @@ const basePluginFactory = createLanguageServicePlugin((ts, info) => {
       const drainExternalChanges = () => {
         let changed = false
         languagePlugin.getExternalFilesVersion(undefined, fileName => {
-          const source = language.scripts.get(fileName)
-          if (source) source.isAssociationDirty = true
+          markAssociationDirtyIfPresent(fileName)
           changed = true
         })
         return changed

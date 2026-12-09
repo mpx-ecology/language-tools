@@ -130,6 +130,7 @@ export async function createJsonProject(
     context =>
       createMpxProject(ts, context, jsonOnly, {
         isOpen: uri => documents.has(uri),
+        getOpenDocument: uri => documents.get(uri),
         getClosedVersion: () => closedVersion,
       }),
   )
