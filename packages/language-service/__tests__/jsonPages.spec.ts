@@ -92,11 +92,6 @@ it.each([
     "module.exports = {subPackages: [{ root: 'other', pages: ['@/home-'] }]}",
     '@/home-',
   ],
-  [
-    'name="json"',
-    "module.exports = {subPackages: [{ root: 'tab', pages: ['demo/home-'] }]}",
-    'demo/home-',
-  ],
 ])('completes only the literal in %s', async (tag, config, text) => {
   const project = await createJsonProject(
     false,
@@ -107,12 +102,8 @@ it.each([
   onTestFinished(() => {
     project.dispose()
   })
-  const directory = text.startsWith('demo/') ? 'tab/node_modules/demo' : 'tab'
-  mkdirSync(path.join(project.root, directory), { recursive: true })
-  await project.write(
-    directory + '/home-detail.mpx',
-    '<template><view /></template>',
-  )
+  mkdirSync(path.join(project.root, 'tab'))
+  await project.write('tab/home-detail.mpx', '<template><view /></template>')
   const source = `<script ${tag}>\r\n${config}\r\n</script>`
   await project.edit('app.mpx', source)
   const uri = project.uri('app.mpx')
@@ -162,6 +153,13 @@ it('resolves aliases and packages in each source directory without changing rela
     ['demo/home', project.uri('a/node_modules/demo/home.mpx').toString()],
     ['local', project.uri('a/local.mpx').toString()],
     ['demo/home', project.uri('b/demo/home.mpx').toString()],
+  ])
+  const definitions = await project.service.getDefinition(
+    uri,
+    document.positionAt(source.indexOf('demo/home') + 1),
+  )
+  expect(definitions?.map(d => d.targetUri)).toEqual([
+    project.uri('a/node_modules/demo/home.mpx').toString(),
   ])
   const diagnostics = await project.service.getDiagnostics(uri)
   expect(

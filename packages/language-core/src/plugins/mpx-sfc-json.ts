@@ -70,12 +70,9 @@ const plugin: MpxLanguagePlugin = ({
     const errors: SfcJsonBlockResolvedPages['errors'] = []
 
     const reported = new Set<number>()
-    const completionPrefixes = new Map<SfcJsonBlockPages[number], string>()
     for (const info of requests) {
-      const { candidates, error, completionPrefix } =
+      const { candidates, error } =
         resolveComponentPath(info, uri, 'pages') || {}
-      if (completionPrefix !== undefined)
-        completionPrefixes.set(info, completionPrefix)
 
       if (error && !reported.has(info.offset)) {
         reported.add(info.offset)
@@ -85,7 +82,7 @@ const plugin: MpxLanguagePlugin = ({
       }
     }
 
-    return { result, errors, completionPrefixes }
+    return { result, errors }
   }
 
   return {

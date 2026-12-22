@@ -1,3 +1,4 @@
+import path from 'node:path'
 import * as ts from 'typescript'
 import { expect, it } from 'vitest'
 import { parsePages } from '../src/utils/parseJsonPages'
@@ -108,6 +109,26 @@ module.exports = { subpackages: [{root: 'one', pages}, {root: 'two', pages}] }
     expect(code.slice(start, start + mapping.lengths[0])).toBe('./item')
     expect(code.slice(0, start)).toMatch(/\.\/one\/$/)
     expect(root.sfc.json?.resolvedPages?.errors).toHaveLength(1)
+  } finally {
+    service.dispose()
+  }
+})
+
+it('keeps exact and wildcard tsconfig aliases intact in subpackage imports', () => {
+  const service = createTestLanguageService(
+    path.join(__dirname, 'fixtures/platform-components'),
+  )
+  try {
+    service.updateFile(
+      'index.mpx',
+      `<script name="json">
+module.exports = { subPackages: [{root:'tab', pages:['@panel?x', '@components/pa', '@panel-other']}] }
+</script>`,
+    )
+    const { code } = service.getServiceScript('index.mpx')
+    expect(code).toContain("from '@panel?x'")
+    expect(code).toContain("from '@components/pa'")
+    expect(code).toContain("from './tab/@panel-other'")
   } finally {
     service.dispose()
   }

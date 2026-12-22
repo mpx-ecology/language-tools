@@ -3,6 +3,17 @@ import { URI } from 'vscode-uri'
 export const uriToFileName = (uri: string) =>
   URI.parse(uri).fsPath.replace(/\\/g, '/')
 
+export function matchesTsConfigPath(request: string, patterns: string[]) {
+  return patterns.some(pattern => {
+    const star = pattern.indexOf('*')
+    return star < 0
+      ? pattern === request
+      : request.length >= pattern.length - 1 &&
+          request.startsWith(pattern.slice(0, star)) &&
+          request.endsWith(pattern.slice(star + 1))
+  })
+}
+
 export function withResolvers<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void,
     reject!: (reason?: any) => void

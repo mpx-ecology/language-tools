@@ -183,8 +183,6 @@ export type SfcJsonBlockPages = (UsingComponentInfo & {
 export type SfcJsonBlockResolvedPages = {
   result: ResolvedUsingComponentInfo[]
   errors: UsingComponentInfo[]
-  /** External page imports use a module directory or '' for the original specifier. */
-  completionPrefixes?: Map<SfcJsonBlockPages[number], string>
 }
 
 export interface Sfc {

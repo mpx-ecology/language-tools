@@ -4,6 +4,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { URI } from 'vscode-uri'
 import { watchComponentDependency } from './componentDependencyWatcher'
+import { matchesTsConfigPath } from './utils'
 import {
   createPackagePathResolver,
   createTsConfigPathResolver,
@@ -59,7 +60,6 @@ export function createUsingComponentsPathResolver(
     result?: string
     candidates: ComponentPathCandidate[]
     error?: boolean
-    completionPrefix?: string
   }
   type Dependencies = {
     dependencies: Map<string, string>
@@ -401,36 +401,12 @@ export function createUsingComponentsPathResolver(
     // resolve the unmodified specifier through aliases and node_modules.
     const local = resolveCandidates(path.resolve(directory, request), '')
     if (!local.error) return local
-    const alias = pathPatterns.some(pattern => {
-      const star = pattern.indexOf('*')
-      return star < 0
-        ? pattern === request
-        : request.startsWith(pattern.slice(0, star)) &&
-            request.endsWith(pattern.slice(star + 1))
-    })
     // tsconfig-paths otherwise adds an implicit '*' even without baseUrl.
-    const external = resolveCandidates(
+    return resolveCandidates(
       request,
       directory,
-      alias || !!compilerOptions.baseUrl,
+      !!compilerOptions.baseUrl || matchesTsConfigPath(request, pathPatterns),
     )
-    if (alias || !external.error) external.completionPrefix = ''
-    // A partial package subpath may not resolve yet. The virtual script lives
-    // beside app.mpx, so TS cannot see a nested node_modules on its own.
-    if (!alias && request.includes('/')) {
-      const name = request.split('/', request.startsWith('@') ? 2 : 1).join('/')
-      for (let dir = directory; ; dir = path.dirname(dir)) {
-        const modules = path.join(dir, 'node_modules')
-        const target = path.join(modules, name)
-        trackDependency(target)
-        if (stat(target)?.isDirectory()) {
-          external.completionPrefix = modules
-          break
-        }
-        if (path.dirname(dir) === dir) break
-      }
-    }
-    return external
   }
 
   function resolveCandidates(

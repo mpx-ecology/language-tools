@@ -5,6 +5,7 @@ import type {
 } from '../../types'
 import type { ScriptCodegenOptions } from './index'
 import * as path from 'path-browserify'
+import { matchesTsConfigPath } from '../../utils/utils'
 import { endOfLine, newLine } from '../utils'
 import { identifierRegex } from '../utils'
 
@@ -133,6 +134,7 @@ function* generateJsonPathCompletionImports(
     // mapping can own the source span, independently of navigation targets.
     const mapped = new Set<number>()
     const content = options.sfc.json!.content
+    const pathPatterns = Object.keys(options.compilerOptions.paths ?? {})
     for (const [i, page] of pages.entries()) {
       if (mapped.has(page.offset)) continue
       mapped.add(page.offset)
@@ -141,22 +143,13 @@ function* generateJsonPathCompletionImports(
         ? content.slice(...page.sourceRange)
         : page.text
       yield `import __mpx_page_path_completion_${i} from ${quote}`
-      let prefix = page.pathPrefix
-      if (prefix && page.text && !/^\.{1,2}\//.test(page.text)) {
-        const external =
-          options.sfc.json!.resolvedPages?.completionPrefixes?.get(page)
-        if (external !== undefined) {
-          const modules =
-            external && path.relative(directory, external.replace(/\\/g, '/'))
-          // TS can already find packages in the app's own ancestor chain.
-          prefix =
-            modules && !/^(?:\.\.\/)*node_modules$/.test(modules)
-              ? `./${modules}/`
-              : ''
-        }
-      }
-      if (prefix) {
-        yield JSON.stringify(prefix).slice(1, -1).replace(/'/g, "\\'")
+      // Leave configured aliases intact for native TypeScript completion.
+      if (
+        page.pathPrefix &&
+        (/^\.{1,2}\//.test(page.text) ||
+          !matchesTsConfigPath(page.text.split('?', 1)[0]!, pathPatterns))
+      ) {
+        yield JSON.stringify(page.pathPrefix).slice(1, -1).replace(/'/g, "\\'")
       }
       yield jsonPathMapping(text, jsonStart + page.offset)
       yield `${quote}${newLine}`
