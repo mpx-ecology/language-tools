@@ -455,7 +455,7 @@ interface LocalScope {
 
 // The JSON AST has no parent links. Index scopes once, then resolve references
 // after all declarations are known, including hoisted var and shadowing names.
-function createBindingResolver(
+export function createBindingResolver(
   ts: typeof import('typescript'),
   sourceFile: ts.SourceFile,
 ) {

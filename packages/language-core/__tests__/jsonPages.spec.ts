@@ -1,0 +1,114 @@
+import * as ts from 'typescript'
+import { expect, it } from 'vitest'
+import { parsePages } from '../src/utils/parseJsonPages'
+import { forEachEmbeddedCode } from '../src'
+import { createTestLanguageService } from './utils/createTestLanguageService'
+
+function parse(source: string) {
+  return parsePages(
+    ts,
+    ts.createSourceFile('config.js', source, ts.ScriptTarget.Latest),
+    'js',
+  )
+}
+
+it('follows exported page and package expressions without collecting unrelated pages', () => {
+  const source = `
+    const unused = { pages: ['unused'] }
+    const page = './index'
+    const pages = flag ? [page] : (flag && ['./other'])
+    const root = 'pages/tab'
+    const extra = ['sub/home']
+    const tab = { root, pages: [page, ...extra].concat(flag && ['./detail']) }
+    const packages = flag ? [tab] : [{ root: 'output', srcRoot: './src', pages: ['home'] }]
+    const config = {
+      pages,
+      window: { pages: ['window'] },
+      subPackages: [...packages].concat(flag && [{ root: 'last', pages: ['end'] }]),
+    }
+    module.exports = config
+  `
+  const pages = parse(source)
+  expect(pages.map(page => page.text)).toEqual([
+    './index',
+    './other',
+    './index',
+    'sub/home',
+    './detail',
+    'home',
+    'end',
+  ])
+  expect(pages.map(page => page.pathPrefix)).toEqual([
+    undefined,
+    undefined,
+    './pages/tab/',
+    './pages/tab/',
+    './pages/tab/',
+    './src/',
+    './last/',
+  ])
+  for (const page of pages) {
+    expect(
+      source.slice(page.offset + 1, page.offset + 1 + page.text.length),
+    ).toBe(page.text)
+  }
+})
+
+it('preserves the original span of escaped strings and ignores unrelated nested pages', () => {
+  const source = String.raw`module.exports = {
+    subPackages: null,
+    subpackages: [{ root: "tab", pages: ["foo\u002Dbar"], custom: { pages: ["ignored"] } }],
+  }`
+  const pages = parse(source)
+  expect(pages).toHaveLength(1)
+  expect(pages[0].text).toBe('foo-bar')
+  expect(source.slice(...pages[0].sourceRange!)).toBe(String.raw`foo\u002Dbar`)
+})
+
+it('respects package precedence, rejects invalid roots and stops on cyclic bindings', () => {
+  const pages = parse(`
+    const cyclic = [...cyclic, 'ok']
+    module.exports = {
+      subPackages: [
+        { root: './bad', srcRoot: 'src', pages: ['bad'] },
+        { srcRoot: 'no-target', pages: ['skipped'] },
+        { root: dynamic(), pages: ['unknown'] },
+        { tarRoot: 'output', srcRoot: 'src', pages: cyclic },
+      ],
+      subpackages: [{ root: 'ignored', pages: ['ignored'] }],
+    }
+  `)
+  expect(pages.map(page => page.text)).toEqual(['ok'])
+})
+
+it('maps just the original literal once even when multiple packages share it', () => {
+  const service = createTestLanguageService()
+  try {
+    const source = `<script name="json">\r\nconst pages = ['./item']
+module.exports = { subpackages: [{root: 'one', pages}, {root: 'two', pages}] }
+</script>`
+    service.updateFile('index.mpx', source)
+    const { root, code } = service.getServiceScript('index.mpx')
+    const script = [...forEachEmbeddedCode(root)].find(
+      code => code.id === 'script_ts',
+    )!
+    const mappings = script.mappings.filter(m =>
+      m.sourceOffsets.includes(source.indexOf('./item')),
+    )
+    expect(mappings).toHaveLength(1)
+    const [mapping] = mappings
+    expect(mapping.data).toMatchObject({
+      completion: true,
+      verification: false,
+      semantic: false,
+      navigation: false,
+    })
+    expect(mapping.lengths).toEqual(['./item'.length])
+    const [start] = mapping.generatedOffsets
+    expect(code.slice(start, start + mapping.lengths[0])).toBe('./item')
+    expect(code.slice(0, start)).toMatch(/\.\/one\/$/)
+    expect(root.sfc.json?.resolvedPages?.errors).toHaveLength(1)
+  } finally {
+    service.dispose()
+  }
+})

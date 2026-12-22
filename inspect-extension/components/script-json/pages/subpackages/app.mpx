@@ -1,0 +1,14 @@
+<script name="json">
+module.exports = {
+  pages: ['./pages/index'],
+  subPackages: [
+    // 跳转到 tabBar1/navBar.mpx，输入 ./ 后应提示 navBar。
+    { root: 'pages/tabBar1', pages: ['./navBar'] },
+    // 同名页面分别跳转到各自分包，第三项以 srcRoot 为准。
+    { root: 'pages/tabBar2', pages: ['./home'] },
+    { root: 'dist', srcRoot: 'pages/tabBar3', pages: ['home'] },
+    // 仅 ./missing 应提示找不到对应路径文件。
+    { root: 'extra', srcRoot: 'pages', pages: ['./missing'] },
+  ],
+}
+</script>

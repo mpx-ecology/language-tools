@@ -64,23 +64,22 @@ const plugin: MpxLanguagePlugin = ({
   }
 
   function resolvePagesPath(pages: SfcJsonBlockPages, uri: string) {
-    resolveComponentPath.retain(
-      uri,
-      'pages',
-      pages.map(info => info.text),
-    )
+    const requests = pages.map(info => (info.pathPrefix ?? '') + info.text)
+    resolveComponentPath.retain(uri, 'pages', requests)
     const result: SfcJsonBlockResolvedPages['result'] = []
     const errors: SfcJsonBlockResolvedPages['errors'] = []
 
-    for (const info of pages) {
+    const reported = new Set<number>()
+    for (const [i, info] of pages.entries()) {
       if (!info.text) {
         continue
       }
 
       const { candidates, error } =
-        resolveComponentPath(info.text, uri, 'pages') || {}
+        resolveComponentPath(requests[i], uri, 'pages') || {}
 
-      if (error) {
+      if (error && !reported.has(info.offset)) {
+        reported.add(info.offset)
         errors.push(info)
       } else if (candidates?.length) {
         result.push(...candidates.map(candidate => ({ ...info, ...candidate })))

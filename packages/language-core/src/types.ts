@@ -176,7 +176,10 @@ export type SfcJsonBlockResolvedUsingComponents = {
   errors: UsingComponentInfo[]
 }
 
-export type SfcJsonBlockPages = UsingComponentInfo[]
+export type SfcJsonBlockPages = (UsingComponentInfo & {
+  /** App-relative subpackage directory, outside the source literal. */
+  pathPrefix?: string
+})[]
 export type SfcJsonBlockResolvedPages = {
   result: ResolvedUsingComponentInfo[]
   errors: UsingComponentInfo[]
