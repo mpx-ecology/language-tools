@@ -1,0 +1,33 @@
+packages/language-core/__tests__/jsonPages.spec.ts
+  s_58d5695ecc7cdd::t_d480a3daeb2456 161-163
+packages/language-core/src/utils/formatUsingComponentsPath.ts
+  s_58d5695ecc7cdd::t_1b1a79a62f4f85 39-47,62,79,256,260-263,274,289-290,296,399-405,410-411,417-435,449,494-496
+packages/language-core/src/utils/parseJsonUsingComponents.ts
+  s_58d5695ecc7cdd::t_60a899713ac741 430,448,629
+packages/language-core/src/plugins/mpx-sfc-json.ts
+  s_58d5695ecc7cdd::t_0eb2e4e2edb720 67,73-76,88
+packages/language-core/src/types.ts
+  s_58d5695ecc7cdd::t_ad064b17247753 186-187
+packages/language-core/src/codegen/script/jsonUsingComponents.ts
+  s_58d5695ecc7cdd::t_1110092983b962 144-145,148,151,156-159
+packages/language-service/__tests__/jsonPages.spec.ts
+  s_58d5695ecc7cdd::t_7276a42493f504 90-99,110
+packages/language-core/src/utils/parseJsonPages.ts
+  s_58d5695ecc7cdd::t_5e91a737147a80 83,116,189
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5f19a2e50686add458e9797e1c5f9027e3b79eca",
+  "prompts": {},
+  "sessions": {
+    "s_58d5695ecc7cdd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29dc5-d44f-7f90-ac32-cb8aaef4792b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Soon Wang <wangshunnn@gmail.com>"
+    }
+  }
+}
