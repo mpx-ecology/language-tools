@@ -1,0 +1,9 @@
+<!-- home 可跳转到 tabBar2，只有 ./missing 应报路径错误。 -->
+<script type="application/json">
+{
+  "pages": ["./pages/index"],
+  "subpackages": [
+    { "root": "pages/tabBar2", "pages": ["home", "./missing"] }
+  ]
+}
+</script>

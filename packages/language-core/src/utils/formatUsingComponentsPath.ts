@@ -4,6 +4,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { URI } from 'vscode-uri'
 import { watchComponentDependency } from './componentDependencyWatcher'
+import { matchesTsConfigPath } from './utils'
 import {
   createPackagePathResolver,
   createTsConfigPathResolver,
@@ -36,6 +37,15 @@ export type ComponentPathCandidate = Pick<
   'realFilename' | 'mode'
 > & { realFilename: string }
 
+type PathRequest = string | { text: string; pathPrefix?: string }
+
+// A bare subpackage request also searches modules from that directory.
+// It cannot share the importer's cache entry for an explicit relative path.
+function requestKey(input: PathRequest) {
+  if (typeof input === 'string') return input
+  return input.pathPrefix ? input.pathPrefix + '\0' + input.text : input.text
+}
+
 /**
  * Aggregate the targets of possible Mpx builds. The IDE has no active build
  * platform: candidates are choices for navigation, not a platform selection.
@@ -66,6 +76,7 @@ export function createUsingComponentsPathResolver(
     close(): void
   }
   const resolutions = new Map<string, Resolution>()
+  const pathPatterns = Object.keys(compilerOptions.paths ?? {})
   const cache = new Map<string, Map<string, Entry>>()
   const versions = new Map<string, number>()
   const directories = new Map<string, { version: string; names: Set<string> }>()
@@ -242,11 +253,14 @@ export function createUsingComponentsPathResolver(
   }
 
   function resolveUsingComponentsPath(
-    componentPath = '',
+    input: PathRequest = '',
     uri: string,
     owner = 'request',
   ): Result | undefined {
-    if (!componentPath) return
+    const text = typeof input === 'string' ? input : input.text
+    if (!text) return
+    const prefix = typeof input === 'string' ? undefined : input.pathPrefix
+    const componentPath = requestKey(input)
     let entries = cache.get(uri)
     if (!entries) cache.set(uri, (entries = new Map()))
     const cached = entries.get(componentPath)
@@ -257,25 +271,29 @@ export function createUsingComponentsPathResolver(
     if (cached) invalidate(uri, entries, componentPath, cached)
     // Resource query mode/env are not webpack's compilation mode/env. Preserve
     // the original request on the registration; only resolve its resource path.
-    let request = componentPath.split('?')[0]!
+    let request = text.split('?')[0]!
     if (request.startsWith('plugin://')) {
       return { result: request, candidates: [{ realFilename: request }] }
     }
     stats.clear()
     const importer = uriToFileName(uri)
-    const directory = path.dirname(importer)
+    const directory = prefix
+      ? path.resolve(path.dirname(importer), prefix)
+      : path.dirname(importer)
     if (request.startsWith('./') || request.startsWith('../')) {
       request = path.resolve(directory, request)
     }
     const isAbsoluteRequest = path.isAbsolute(request)
     // Bare packages can resolve differently from different directories. Keep
     // the same base-directory semantics as the package resolver.
-    const baseDir = baseDirectory(importer)
-    const scope = isAbsoluteRequest
-      ? undefined
-      : resolutionScope(baseDir, request)
+    const baseDir = prefix ? directory : baseDirectory(importer)
+    const subpackage = !!prefix && !isAbsoluteRequest
+    const scope =
+      isAbsoluteRequest || subpackage
+        ? undefined
+        : resolutionScope(baseDir, request)
     const lookupDir = isAbsoluteRequest ? '' : (scope?.directory ?? baseDir)
-    const key = JSON.stringify([lookupDir, request])
+    const key = JSON.stringify([lookupDir, request, subpackage])
     const previous = resolutions.get(key)
     let resolution: Resolution
     if (
@@ -288,7 +306,9 @@ export function createUsingComponentsPathResolver(
       dependencies = new Map()
       contentDependencies = new Set()
       resolution = {
-        value: resolveCandidates(request, lookupDir),
+        value: subpackage
+          ? resolveSubpackagePage(request, directory)
+          : resolveCandidates(request, lookupDir),
         dependencies,
         contentDependencies,
         users: new Set(),
@@ -376,7 +396,24 @@ export function createUsingComponentsPathResolver(
     )
   }
 
-  function resolveCandidates(request: string, directory: string): Result {
+  function resolveSubpackagePage(request: string, directory: string): Result {
+    // Native mode treats "home" like "./home". Webpack mode can also
+    // resolve the unmodified specifier through aliases and node_modules.
+    const local = resolveCandidates(path.resolve(directory, request), '')
+    if (!local.error) return local
+    // tsconfig-paths otherwise adds an implicit '*' even without baseUrl.
+    return resolveCandidates(
+      request,
+      directory,
+      !!compilerOptions.baseUrl || matchesTsConfigPath(request, pathPatterns),
+    )
+  }
+
+  function resolveCandidates(
+    request: string,
+    directory: string,
+    usePaths = true,
+  ): Result {
     const candidates = new Map<string, ComponentPathCandidate>()
     const explicitMode = fileMode(request)
     const modes: (string | undefined)[] = [undefined]
@@ -385,7 +422,7 @@ export function createUsingComponentsPathResolver(
       mode = modes[index]
       discoverModes = index === 0 && !explicitMode
       const result =
-        resolveByTsConfig(request) ||
+        (usePaths && resolveByTsConfig(request)) ||
         resolveDirectAbsolute(request) ||
         resolvePackage(request, directory || baseDirectory(request))
       if (discoverModes) modes.push(...availableModes)
@@ -430,8 +467,9 @@ export function createUsingComponentsPathResolver(
     onChange?.(uri)
   }
 
-  function retain(uri: string, owner: string, requests: Iterable<string>) {
-    const active = new Set(requests)
+  function retain(uri: string, owner: string, requests: Iterable<PathRequest>) {
+    const active = new Set<string>()
+    for (const request of requests) active.add(requestKey(request))
     const entries = cache.get(uri)
     for (const [request, entry] of entries ?? []) {
       if (!active.has(request)) entry.owners.delete(owner)

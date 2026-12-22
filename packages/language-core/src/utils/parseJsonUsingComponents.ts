@@ -427,7 +427,7 @@ type ObjectAssignCall = ts.CallExpression & {
   expression: ts.PropertyAccessExpression & { expression: ts.Identifier }
 }
 
-function isObjectAssignCall(
+export function isObjectAssignCall(
   ts: typeof import('typescript'),
   node: ts.Node | undefined,
 ): node is ObjectAssignCall {
@@ -445,6 +445,7 @@ function isObjectAssignCall(
 interface LocalBinding {
   initializer?: ts.Expression
   isParameter?: boolean
+  unbound?: boolean
 }
 
 interface LocalScope {
@@ -455,7 +456,7 @@ interface LocalScope {
 
 // The JSON AST has no parent links. Index scopes once, then resolve references
 // after all declarations are known, including hoisted var and shadowing names.
-function createBindingResolver(
+export function createBindingResolver(
   ts: typeof import('typescript'),
   sourceFile: ts.SourceFile,
 ) {
@@ -625,7 +626,7 @@ function createBindingResolver(
     if (declared) return declared
     // Mpx injects CommonJS and user-defined globals. Intern unresolved names
     // at the root so their writes still share an identity, without a whitelist.
-    const binding = rootScope.bindings.get(identifier.text) ?? {}
+    const binding = rootScope.bindings.get(identifier.text) ?? { unbound: true }
     rootScope.bindings.set(identifier.text, binding)
     return binding
   }

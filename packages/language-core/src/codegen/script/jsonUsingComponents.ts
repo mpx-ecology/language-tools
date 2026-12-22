@@ -5,6 +5,7 @@ import type {
 } from '../../types'
 import type { ScriptCodegenOptions } from './index'
 import * as path from 'path-browserify'
+import { matchesTsConfigPath } from '../../utils/utils'
 import { endOfLine, newLine } from '../utils'
 import { identifierRegex } from '../utils'
 
@@ -128,15 +129,30 @@ function* generateJsonPathCompletionImports(
     }
   }
 
-  // todo：为 pages 生成虚拟 import，留窗口
   if (pages?.length) {
-    for (let i = 0; i < pages.length; i++) {
-      const page = pages[i]
-      yield `import __mpx_page_path_completion_${i} from '`
-
-      yield jsonPathMapping(page.text, jsonStart + page.offset)
-
-      yield `'${newLine}`
+    // Shared literals may resolve under multiple roots. Only one completion
+    // mapping can own the source span, independently of navigation targets.
+    const mapped = new Set<number>()
+    const content = options.sfc.json!.content
+    const pathPatterns = Object.keys(options.compilerOptions.paths ?? {})
+    for (const [i, page] of pages.entries()) {
+      if (mapped.has(page.offset)) continue
+      mapped.add(page.offset)
+      const quote = content[page.offset] === '"' ? '"' : "'"
+      const text = page.sourceRange
+        ? content.slice(...page.sourceRange)
+        : page.text
+      yield `import __mpx_page_path_completion_${i} from ${quote}`
+      // Leave configured aliases intact for native TypeScript completion.
+      if (
+        page.pathPrefix &&
+        (/^\.{1,2}\//.test(page.text) ||
+          !matchesTsConfigPath(page.text.split('?', 1)[0]!, pathPatterns))
+      ) {
+        yield JSON.stringify(page.pathPrefix).slice(1, -1).replace(/'/g, "\\'")
+      }
+      yield jsonPathMapping(text, jsonStart + page.offset)
+      yield `${quote}${newLine}`
     }
   }
 
