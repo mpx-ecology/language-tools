@@ -87,18 +87,32 @@ it.each([
     '{"subpackages":[{"root":"dist","srcRoot":"tab","pages":["home-"]}]}',
     'home-',
   ],
+  [
+    'name="json"',
+    "module.exports = {subPackages: [{ root: 'other', pages: ['@/home-'] }]}",
+    '@/home-',
+  ],
+  [
+    'name="json"',
+    "module.exports = {subPackages: [{ root: 'tab', pages: ['demo/home-'] }]}",
+    'demo/home-',
+  ],
 ])('completes only the literal in %s', async (tag, config, text) => {
   const project = await createJsonProject(
     false,
-    {},
+    { paths: { '@/*': ['./tab/*'] } },
     true,
     path.join(__dirname, 'fixtures/static-json'),
   )
   onTestFinished(() => {
     project.dispose()
   })
-  mkdirSync(path.join(project.root, 'tab'))
-  await project.write('tab/home-detail.mpx', '<template><view /></template>')
+  const directory = text.startsWith('demo/') ? 'tab/node_modules/demo' : 'tab'
+  mkdirSync(path.join(project.root, directory), { recursive: true })
+  await project.write(
+    directory + '/home-detail.mpx',
+    '<template><view /></template>',
+  )
   const source = `<script ${tag}>\r\n${config}\r\n</script>`
   await project.edit('app.mpx', source)
   const uri = project.uri('app.mpx')
@@ -112,4 +126,59 @@ it.each([
   expect(
     TextDocument.applyEdits(document, [{ range, newText: edit.newText }]),
   ).toBe(source.replace('home-', 'home-detail.mpx'))
+})
+
+it('resolves aliases and packages in each source directory without changing relative lookups', async () => {
+  const project = await createJsonProject(true, {
+    paths: { '@/*': ['./shared/*'] },
+  })
+  onTestFinished(() => {
+    project.dispose()
+  })
+  for (const file of [
+    'shared/page.mpx',
+    'a/local.mpx',
+    'a/node_modules/demo/home.mpx',
+    'b/node_modules/demo/home.mpx',
+    'b/demo/home.mpx',
+  ]) {
+    mkdirSync(path.dirname(path.join(project.root, file)), { recursive: true })
+    await project.write(file, '<template><view /></template>')
+  }
+  const source = `<script name="json">
+    const cfg = {}
+    cfg.subPackages = [
+      { root:'a', pages:['@/page?x', 'demo/home', 'local', './panel', ''] },
+      { root:'b', pages:['demo/home'] },
+    ]
+    module.exports = cfg
+  </script>`
+  await project.edit('app.mpx', source)
+  const uri = project.uri('app.mpx')
+  const document = TextDocument.create(uri.toString(), 'mpx', 1, source)
+  const links = await project.service.getDocumentLinks(uri)
+  expect(links.map(l => [document.getText(l.range), l.target])).toEqual([
+    ['@/page?x', project.uri('shared/page.mpx').toString()],
+    ['demo/home', project.uri('a/node_modules/demo/home.mpx').toString()],
+    ['local', project.uri('a/local.mpx').toString()],
+    ['demo/home', project.uri('b/demo/home.mpx').toString()],
+  ])
+  const diagnostics = await project.service.getDiagnostics(uri)
+  expect(
+    diagnostics
+      .filter(d => d.source === 'mpx-json')
+      .map(d => document.getText(d.range)),
+  ).toEqual(['./panel'])
+  // A new local page supersedes the package fallback without editing app.mpx.
+  mkdirSync(path.join(project.root, 'a/demo'))
+  await project.write('a/demo/home.mpx', '<template><view /></template>')
+  const updated = await project.service.getDocumentLinks(uri)
+  expect(
+    updated
+      .filter(l => document.getText(l.range) === 'demo/home')
+      .map(l => l.target),
+  ).toEqual([
+    project.uri('a/demo/home.mpx').toString(),
+    project.uri('b/demo/home.mpx').toString(),
+  ])
 })

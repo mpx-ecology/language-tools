@@ -112,3 +112,110 @@ module.exports = { subpackages: [{root: 'one', pages}, {root: 'two', pages}] }
     service.dispose()
   }
 })
+
+it('does not infer the source directory from only the static branch', () => {
+  const pages = parse(`
+    const cycle = cycle
+    module.exports = { subPackages: [
+      { root: flag ? 'a' : dynamic(), pages: ['dynamic-root'] },
+      { root: 'b', srcRoot: flag ? 'src' : getRoot(), pages: ['dynamic-source'] },
+      { root: 'c', srcRoot: flag ? 'src' : missing, pages: ['missing'] },
+      { root: 'd', srcRoot: flag ? 'src' : cycle, pages: ['cycle'] },
+      { root: 'e', srcRoot: flag && 'src', pages: ['conditional'] },
+      { root: 'f', srcRoot: flag ? 'src' : 'src', pages: ['known'] },
+    ] }
+  `)
+  expect(pages.map(p => [p.text, p.pathPrefix])).toEqual([['known', './src/']])
+})
+
+it('falls back for falsy sources, respects shadowing and normalizes dot directories', () => {
+  const pages = parse(`
+    const empty = false
+    module.exports = { subpackages: [
+      { root: 'a', srcRoot: undefined, pages: ['one'] },
+      { root: 'b', srcRoot: empty, pages: ['two'] },
+      { root: 'c', srcRoot: flag ? null : '', pages: ['three'] },
+      { root: 'd', srcRoot: '.', pages: ['four'] },
+      { root: 'e', srcRoot: './', pages: ['five'] },
+    ] }
+    if (flag) {
+      const undefined = 'shadow'
+      module.exports = { subPackages: [{root:'out',srcRoot:undefined,pages:['six']}] }
+    }
+  `)
+  expect(pages.map(p => p.pathPrefix)).toEqual([
+    './a/',
+    './b/',
+    './c/',
+    './',
+    './',
+    './shadow/',
+  ])
+})
+
+it('follows writes on the exported binding and merges Object.assign in order', () => {
+  const pages = parse(`
+    const base = { pages: ['old'] }
+    const cfg = {}
+    cfg.pages = ['main']
+    const tab = {root:'tab'}
+    tab.pages = ['home']
+    cfg['subPackages'] = [tab]
+    { const cfg = {}; cfg.pages = ['unrelated'] }
+    const unused = {}
+    Object.assign(unused, { pages: ['unused'] })
+    module.exports = Object.assign({}, base, cfg, { window: { pages: ['nested'] } })
+  `)
+  expect(pages.map(p => [p.text, p.pathPrefix])).toEqual([
+    ['main', undefined],
+    ['home', './tab/'],
+  ])
+})
+
+it('ignores detached CommonJS exports and follows standalone writes on the exported object', () => {
+  const pages = parse(`
+    exports.pages = ['detached']
+    const cfg = {}
+    Object.assign(cfg, { pages: ['main'] })
+    module.exports = cfg
+    exports.pages = ['still-detached']
+    module.exports.subPackages = [{ root: 'tab', srcRoot: '.', pages: ['./home'] }]
+  `)
+  expect(pages.map(p => [p.text, p.pathPrefix])).toEqual([
+    ['main', undefined],
+    ['./home', undefined],
+  ])
+})
+
+it.each(['module.exports', 'exports'])(
+  'supports direct writes through %s',
+  target => {
+    const pages = parse(`
+    ${target}.pages = ['./main']
+    Object.assign(${target}, { subpackages: [{root:'tab', pages:['home']}] })
+    function helper(exports) { exports.pages = ['./not-an-export'] }
+  `)
+    expect(pages.map(p => p.text)).toEqual(['./main', 'home'])
+  },
+)
+
+it('keeps both conditional spreads with the corresponding package directories', () => {
+  const pages = parse(`
+    const cfg = {
+      ...(flag ? {pages:['a']} : {pages:['b']}),
+      ...(dev ? {subPackages:[{root:'dev', pages:['first']}]} :
+        {subpackages:[{...(flag ? {root:'one', pages:['second']} : {root:'two', pages:['third']})}]})
+    }
+    module.exports = cfg
+  `)
+  expect(pages.map(p => [p.text, p.pathPrefix])).toEqual(
+    expect.arrayContaining([
+      ['a', undefined],
+      ['b', undefined],
+      ['first', './dev/'],
+      ['second', './one/'],
+      ['third', './two/'],
+    ]),
+  )
+  expect(pages).toHaveLength(5)
+})

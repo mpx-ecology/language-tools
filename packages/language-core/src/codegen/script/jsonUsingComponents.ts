@@ -141,8 +141,22 @@ function* generateJsonPathCompletionImports(
         ? content.slice(...page.sourceRange)
         : page.text
       yield `import __mpx_page_path_completion_${i} from ${quote}`
-      if (page.pathPrefix) {
-        yield JSON.stringify(page.pathPrefix).slice(1, -1).replace(/'/g, "\\'")
+      let prefix = page.pathPrefix
+      if (prefix && page.text && !/^\.{1,2}\//.test(page.text)) {
+        const external =
+          options.sfc.json!.resolvedPages?.completionPrefixes?.get(page)
+        if (external !== undefined) {
+          const modules =
+            external && path.relative(directory, external.replace(/\\/g, '/'))
+          // TS can already find packages in the app's own ancestor chain.
+          prefix =
+            modules && !/^(?:\.\.\/)*node_modules$/.test(modules)
+              ? `./${modules}/`
+              : ''
+        }
+      }
+      if (prefix) {
+        yield JSON.stringify(prefix).slice(1, -1).replace(/'/g, "\\'")
       }
       yield jsonPathMapping(text, jsonStart + page.offset)
       yield `${quote}${newLine}`
