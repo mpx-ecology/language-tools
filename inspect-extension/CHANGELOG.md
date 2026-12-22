@@ -3,6 +3,12 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## [1.28.1](https://github.com/mpx-ecology/language-tools/compare/v1.28.0...v1.28.1) (2026-12-22)
+
+### Bug Fixes
+
+* **language-core:** resolve pages from subpackage source roots ([a76484c](https://github.com/mpx-ecology/language-tools/commit/a76484cf38b9dacce4eebad68d5b036fbd421d9f))
+
 # [1.28.0](https://github.com/mpx-ecology/language-tools/compare/v1.26.2...v1.28.0) (2026-12-09)
 
 **Note:** Version bump only for package inspect
